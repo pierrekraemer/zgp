@@ -120,6 +120,35 @@ pub const DenseMatrix = struct {
     }
 };
 
+/// A pre-factorized symmetric dense linear system solver (LDLT).
+pub const FactorizedDenseMatrix = struct {
+    solver: ?*c.CEigenFactorizedDenseMatrix = null,
+    size: Index = 0,
+
+    pub fn init(dm: *const DenseMatrix) FactorizedDenseMatrix {
+        assert(dm.rows == dm.cols);
+        if (dm.rows == 0) return .{};
+        return .{
+            .solver = c.ceigen_factorizeSymmetricDenseMatrix(dm.data.ptr, dm.rows),
+            .size = dm.rows,
+        };
+    }
+
+    pub fn deinit(fdm: *FactorizedDenseMatrix) void {
+        if (fdm.solver) |s| {
+            c.ceigen_destroyFactorizedDenseMatrix(s);
+            fdm.solver = null;
+        }
+        fdm.size = 0;
+    }
+
+    pub fn solve(fdm: FactorizedDenseMatrix, b: []const Scalar, x: []Scalar) void {
+        assert(b.len == @as(usize, @intCast(fdm.size)) and x.len == @as(usize, @intCast(fdm.size)));
+        if (fdm.size == 0) return;
+        c.ceigen_solveWithFactorizedDenseMatrix(fdm.solver.?, b.ptr, x.ptr, fdm.size);
+    }
+};
+
 pub const SparseMatrix = struct {
     matrix: ?*c.CEigenSparseMatrix = null,
 

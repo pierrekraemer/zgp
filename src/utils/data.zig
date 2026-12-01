@@ -495,7 +495,7 @@ pub const DataContainer = struct {
 
     const max_parallel_workers = 32;
     const min_parallel_chunk_size: u32 = 64;
-    const max_parallel_chunk_size: u32 = 1024;
+    const max_parallel_chunk_size: u32 = 512;
 
     /// Runs a per-index task in parallel over all active indices of a DataContainer
     /// using an atomic chunk cursor (with a dense fast-path when there are no inactive slots).
@@ -550,18 +550,19 @@ pub const DataContainer = struct {
         }
 
         pub fn run(runner: *const ParallelIndexTaskRunner, task: anytype) !void {
-            const size = runner.dc.size;
-            if (size == 0) return;
+            const nb_active = runner.dc.nbElements();
+            if (nb_active == 0) return;
 
+            const size = runner.dc.size;
             const io = runner.dc.io;
             const target_chunks: u32 = @intCast(runner.nb_workers * 8);
             const chunk_size = std.math.clamp(
-                (size + target_chunks - 1) / target_chunks,
+                (nb_active + target_chunks - 1) / target_chunks,
                 min_parallel_chunk_size,
                 max_parallel_chunk_size,
             );
-            const total_chunks = (size + chunk_size - 1) / chunk_size;
-            const effective_workers = @min(runner.nb_workers, @as(usize, total_chunks));
+            const active_chunks = (nb_active + chunk_size - 1) / chunk_size;
+            const effective_workers = @min(runner.nb_workers, @as(usize, active_chunks));
 
             const is_active: ?*const Data(bool) = if (runner.dc.nb_inactive_indices == 0) null else runner.dc.is_active;
             var next_index: std.atomic.Value(u32) = .init(0);
@@ -651,18 +652,19 @@ pub const DataContainer = struct {
             }
 
             pub fn run(runner: *@This(), task: anytype) !void {
-                const size = runner.dc.size;
-                if (size == 0) return;
+                const nb_active = runner.dc.nbElements();
+                if (nb_active == 0) return;
 
+                const size = runner.dc.size;
                 const io = runner.dc.io;
                 const target_chunks: u32 = @intCast(runner.nb_workers * 8);
                 const chunk_size = std.math.clamp(
-                    (size + target_chunks - 1) / target_chunks,
+                    (nb_active + target_chunks - 1) / target_chunks,
                     min_parallel_chunk_size,
                     max_parallel_chunk_size,
                 );
-                const total_chunks = (size + chunk_size - 1) / chunk_size;
-                const effective_workers = @min(runner.nb_workers, @as(usize, total_chunks));
+                const active_chunks = (nb_active + chunk_size - 1) / chunk_size;
+                const effective_workers = @min(runner.nb_workers, @as(usize, active_chunks));
 
                 const is_active: ?*const Data(bool) = if (runner.dc.nb_inactive_indices == 0) null else runner.dc.is_active;
                 var next_index: std.atomic.Value(u32) = .init(0);

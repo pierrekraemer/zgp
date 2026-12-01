@@ -34,9 +34,7 @@ pub const ITContext = struct {
     // - for face SurfacePoints, the angle is measured CCW from the direction of the face Dart ; the value is in [0, 2π) (locally flat)
     // - for edge SurfacePoints, the angle is measured CCW from the direction of the edge Dart ; the value is in [0, 2π) (locally flat on the 2D layout of the incident faces)
     // - for vertex SurfacePoints, the angle is measured CCW from the direction of the vertex Dart ; the value is in [0, angle_sum_around_vertex)
-
-    // TODO: manage boundary vertices (the representative Dart of a boundary vertex might not be on the boundary cycle,
-    // which causes issues if we want to use it as representative for the angles of the halfedges around the vertex)
+    //   For boundary vertices, the vertex Dart is chosen as the CW-most interior dart so that all interior darts span [0, angle_sum_around_vertex).
 
     extrinsic_surface_mesh: *SurfaceMesh,
     extrinsic_edge_length: SurfaceMesh.EdgeData(f32) = undefined,
@@ -93,7 +91,15 @@ pub const ITContext = struct {
         // initialize extrinsic vertex angle sums
         var int_vertex_it = intrinsic_surface_mesh.vertexIterator();
         while (int_vertex_it.next()) |v| {
-            const v_dart = intrinsic_surface_mesh.dart(v);
+            var v_dart = intrinsic_surface_mesh.dart(v);
+            var b_it = intrinsic_surface_mesh.vertexDartIterator(v_dart);
+            while (b_it.next()) |bd| {
+                if (intrinsic_surface_mesh.isBoundaryDart(bd)) {
+                    // bd is the outgoing boundary dart (CCW-most); phi2(phi_1(bd)) is the CW-most interior dart
+                    v_dart = intrinsic_surface_mesh.phi2(intrinsic_surface_mesh.phi_1(bd));
+                    break;
+                }
+            }
             intrinsic_vertex_extrinsic_sp.valuePtr(v).* = .{
                 .surface_mesh = extrinsic_surface_mesh,
                 .type = .{ .vertex = v_dart }, // after cloning, darts & cells indices coincide between the extrinsic and intrinsic meshes
@@ -104,7 +110,9 @@ pub const ITContext = struct {
             var d_it = intrinsic_surface_mesh.vertexDartIterator(v_dart);
             while (d_it.next()) |d| {
                 intrinsic_halfedge_extrinsic_sp_angle.data.valuePtr(d).* = angle_sum;
-                angle_sum += extrinsic_corner_angle.data.value(d);
+                if (!intrinsic_surface_mesh.isBoundaryDart(d)) {
+                    angle_sum += extrinsic_corner_angle.data.value(d);
+                }
             }
             extrinsic_vertex_angle_sum.valuePtr(v).* = angle_sum;
         }
@@ -204,10 +212,24 @@ pub const ITContext = struct {
             );
         }
         // update intrinsic halfedge SurfacePoint angles of the flipped halfedges
-        it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.valuePtr(dA0).* =
-            it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.value(dB2) + it_ctx.intrinsic_corner_angle.data.value(dB2);
-        it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.valuePtr(dB0).* =
-            it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.value(dA2) + it_ctx.intrinsic_corner_angle.data.value(dA2);
+        const vA = it_ctx.intrinsic_surface_mesh.vertex(dA0);
+        const vA_angle_sum: f32 = switch (it_ctx.intrinsic_vertex_extrinsic_sp.value(vA).type) {
+            .vertex => |v_dart| it_ctx.extrinsic_vertex_angle_sum.value(it_ctx.extrinsic_surface_mesh.vertex(v_dart)),
+            else => std.math.tau,
+        };
+        const vB = it_ctx.intrinsic_surface_mesh.vertex(dB0);
+        const vB_angle_sum: f32 = switch (it_ctx.intrinsic_vertex_extrinsic_sp.value(vB).type) {
+            .vertex => |v_dart| it_ctx.extrinsic_vertex_angle_sum.value(it_ctx.extrinsic_surface_mesh.vertex(v_dart)),
+            else => std.math.tau,
+        };
+        it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.valuePtr(dA0).* = @mod(
+            it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.value(dB2) + it_ctx.intrinsic_corner_angle.data.value(dB2),
+            vA_angle_sum,
+        );
+        it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.valuePtr(dB0).* = @mod(
+            it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.value(dA2) + it_ctx.intrinsic_corner_angle.data.value(dA2),
+            vB_angle_sum,
+        );
     }
 
     fn traceIntrinsicEdgesInIncidenceGraph(
