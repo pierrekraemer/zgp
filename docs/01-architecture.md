@@ -178,6 +178,6 @@ Key UI layout conventions:
 | `sdl` | External Zig pkg (`SDL3`) | Windowing, GL context, event/app lifecycle |
 | `cimgui_zig` | External Zig pkg (`dcimgui`) | Dear ImGui (SDL3 + OpenGL3 backends, internal, docking, viewports) |
 | `IconsFontAwesome7.h` | `src/thirdparty/` | Icon codepoints merged into ImGui font |
-| `ceigen` | Local pkg `src/thirdparty/ceigen` | C wrapper for Eigen (`f64`, `i32`, column-major): 3D/4D ops, dense least-squares, sparse `SimplicialLDLT` & CG |
+| `ceigen` | Local pkg `src/thirdparty/ceigen` | C wrapper for Eigen (`f64`, `i32`, column-major): 3D/4D ops, dense least-squares & reusable dense `LDLT`, sparse `SimplicialLDLT` & CG |
 | `clibacc` | Local pkg `src/thirdparty/clibacc` | C wrapper for `libacc` (`f32`, `u32`): triangle BVH & 3D KD-tree |
 | `predicates` | Local pkg `src/thirdparty/predicates` | Shewchuk exact geometric predicates (`orient2d`, `orient3d`, `incircle`, `insphere`) in single precision (`float`) |

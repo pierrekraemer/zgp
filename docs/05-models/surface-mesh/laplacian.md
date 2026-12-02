@@ -3,7 +3,7 @@
 - **Source:** [`src/models/surface/laplacian.zig`](../../../src/models/surface/laplacian.zig)
 - **Model:** [`SurfaceMesh`](../surface-mesh.md)
 - **Exposed by:** [`SurfaceMeshStdDatas`](../../../src/modules/SurfaceMeshStdDatas.zig) (`halfedge_cotan_weight`)
-- **Used by:** [`arap.zig`](arap.md), [`distance.zig`](distance.md), [`filtering.zig`](filtering.md), [`intrinsic_triangulation.zig`](intrinsic-triangulation.md)
+- **Used by:** [`arap.zig`](arap.md), [`direction_field.zig`](direction-field.md), [`distance.zig`](distance.md), [`filtering.zig`](filtering.md), [`intrinsic_triangulation.zig`](intrinsic-triangulation.md)
 
 ---
 

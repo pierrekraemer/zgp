@@ -268,7 +268,7 @@ Each file in [`src/models/surface/`](../../src/models/surface/) has a dedicated 
 ### Filtering, Deformation & Direction Fields
 - [Filtering](surface-mesh/filtering.md) ([`filtering.zig`](../../src/models/surface/filtering.zig)) — Face-to-vertex averaging and implicit anisotropic Laplacian filtering.
 - [ARAP Deformation](surface-mesh/arap.md) ([`arap.zig`](../../src/models/surface/arap.zig)) — As-Rigid-As-Possible surface deformation (extrinsic or intrinsic Delaunay).
-- [Direction Field](surface-mesh/direction-field.md) ([`direction_field.zig`](../../src/models/surface/direction_field.zig)) — Placeholder for smoothest direction fields.
+- [Direction Field](surface-mesh/direction-field.md) ([`direction_field.zig`](../../src/models/surface/direction_field.zig)) — Intrinsic smooth 1-direction tangent fields (connection Laplacian / bi-Laplacian + prefactored Schur complement) and 3D vector field singularity detection.
 
 ### Sampling & Medial Axis
 - [Sampling](surface-mesh/sampling.md) ([`sampling.zig`](../../src/models/surface/sampling.zig)) — Uniform and Poisson-disk surface sampling to `PointCloud`.
