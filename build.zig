@@ -84,7 +84,7 @@ pub fn build(b: *std.Build) void {
 
     // GL_BINDINGS
 
-    const gl_bindings = zigglgen.generateBindingsModule(b, .{
+    const gl_bindings = zigglgen.generateModule(b, .{
         .api = .gl,
         .version = .@"4.1",
         .profile = .core,
