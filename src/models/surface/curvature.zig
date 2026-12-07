@@ -25,6 +25,8 @@ pub const SurfaceMeshCurvatureDatas = struct {
     vertex_Kmin: ?SurfaceMesh.VertexData(Vec3f) = null,
     vertex_kmax: ?SurfaceMesh.VertexData(f32) = null,
     vertex_Kmax: ?SurfaceMesh.VertexData(Vec3f) = null,
+    vertex_kgaussian: ?SurfaceMesh.VertexData(f32) = null,
+    vertex_kmean: ?SurfaceMesh.VertexData(f32) = null,
 };
 
 /// Compute and return the principal curvatures magnitudes and directions of the given vertex.
@@ -175,6 +177,8 @@ pub fn computeVertexCurvatures(
             t.vertex_curvature.vertex_Kmin.?.valuePtr(vertex).* = curvature_values.Kmin;
             t.vertex_curvature.vertex_kmax.?.valuePtr(vertex).* = curvature_values.kmax;
             t.vertex_curvature.vertex_Kmax.?.valuePtr(vertex).* = curvature_values.Kmax;
+            t.vertex_curvature.vertex_kgaussian.?.valuePtr(vertex).* = curvature_values.kmin * curvature_values.kmax;
+            t.vertex_curvature.vertex_kmean.?.valuePtr(vertex).* = (curvature_values.kmin + curvature_values.kmax) / 2.0;
         }
     };
 

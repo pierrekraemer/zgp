@@ -91,6 +91,8 @@ fn computeVertexCurvatures(
     smc.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .vertex, Vec3f, vertex_curvature.vertex_Kmin.?);
     smc.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .vertex, f32, vertex_curvature.vertex_kmax.?);
     smc.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .vertex, Vec3f, vertex_curvature.vertex_Kmax.?);
+    smc.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .vertex, f32, vertex_curvature.vertex_kgaussian.?);
+    smc.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .vertex, f32, vertex_curvature.vertex_kmean.?);
     smc.app_ctx.view.requestRedraw();
 }
 
@@ -151,6 +153,22 @@ pub fn rightClickMenu(m: *Module) void {
                 .changed => |data| curvature_datas.vertex_Kmax = data,
             }
             c.ImGui_PopID();
+            c.ImGui_Text("Gaussian curvature");
+            c.ImGui_PushID("GaussianCurvature");
+            switch (imgui_utils.surfaceMeshCellDataComboBox(sm, .vertex, f32, curvature_datas.vertex_kgaussian)) {
+                .unchanged => {},
+                .cleared => curvature_datas.vertex_kgaussian = null,
+                .changed => |data| curvature_datas.vertex_kgaussian = data,
+            }
+            c.ImGui_PopID();
+            c.ImGui_Text("Mean curvature");
+            c.ImGui_PushID("MeanCurvature");
+            switch (imgui_utils.surfaceMeshCellDataComboBox(sm, .vertex, f32, curvature_datas.vertex_kmean)) {
+                .unchanged => {},
+                .cleared => curvature_datas.vertex_kmean = null,
+                .changed => |data| curvature_datas.vertex_kmean = data,
+            }
+            c.ImGui_PopID();
 
             if (c.ImGui_ButtonEx(c.ICON_FA_DATABASE ++ " Create curvature datas", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
                 const curvature_datas_info = @typeInfo(curvature.SurfaceMeshCurvatureDatas).@"struct";
@@ -175,7 +193,9 @@ pub fn rightClickMenu(m: *Module) void {
                 curvature_datas.vertex_kmin == null or
                 curvature_datas.vertex_Kmin == null or
                 curvature_datas.vertex_kmax == null or
-                curvature_datas.vertex_Kmax == null;
+                curvature_datas.vertex_Kmax == null or
+                curvature_datas.vertex_kgaussian == null or
+                curvature_datas.vertex_kmean == null;
             if (disabled) {
                 c.ImGui_BeginDisabled(true);
             }
