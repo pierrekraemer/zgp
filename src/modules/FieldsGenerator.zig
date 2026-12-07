@@ -273,7 +273,7 @@ pub fn sdlEvent(m: *Module, event: *const c.SDL_Event) bool {
             const info = sm_store.surfaceMeshInfo(sm);
             if (info.std_datas.vertex_position) |vertex_position| {
                 var sel_ctx: selection.WithinSphereSelectionContext = .{};
-                sel_ctx.init(sm, vertex_position, fg.selection_radius) catch |err| {
+                sel_ctx.init(sm, vertex_position) catch |err| {
                     std.debug.print("Failed to initialize selection context: {}\n", .{err});
                     break :blk false;
                 };
@@ -282,7 +282,7 @@ pub fn sdlEvent(m: *Module, event: *const c.SDL_Event) bool {
                 const action: SelectionAction = if (modState & c.SDL_KMOD_SHIFT != 0) .remove else .add;
 
                 if (fg.hovered_cell) |cell| {
-                    sel_ctx.cellsWithinSphereAroundVertex(.{ .index = cell.index }) catch |err|
+                    sel_ctx.cellsWithinSphereAroundVertex(.{ .index = cell.index }, fg.selection_radius) catch |err|
                         {
                             std.debug.print("Failed to select cells within sphere: {}\\n", .{err});
                             break :blk false;

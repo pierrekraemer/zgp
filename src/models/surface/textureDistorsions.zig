@@ -250,9 +250,8 @@ pub fn computeCorrectedTextureUVs(
         }
     };
 
-    var face_task_runner = SurfaceMesh.ParallelFaceTaskRunner.init(sm) catch unreachable;
-    defer face_task_runner.deinit();
-    face_task_runner.run(io, ComputeFaceDistorsionTask{
+    const face_task_runner = SurfaceMesh.ParallelFaceTaskRunner.init(sm) catch unreachable;
+    face_task_runner.run(ComputeFaceDistorsionTask{
         .ibo = array_ibo,
         .vbo_position = array_vbo_position,
         .triangle_uv = celldata_triangleuvs,

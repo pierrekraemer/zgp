@@ -19,10 +19,10 @@ pub fn build(b: *std.Build) void {
     mod.addIncludePath(b.path("include"));
     mod.addCSourceFiles(.{
         .root = b.path("src"),
-        .flags = &.{"-std=gnu17"},
         .files = &.{
             "predicates.c",
         },
+        .flags = &.{"-std=gnu17", "-ffp-contract=off"},
     });
     lib.installHeadersDirectory(
         b.path("include"),

@@ -16,7 +16,6 @@ const SurfaceMesh = @import("surface/SurfaceMesh.zig");
 
 const Data = @import("../utils/data.zig").Data;
 const DataGen = @import("../utils/data.zig").DataGen;
-const BufferPool = @import("../utils/BufferPool.zig").BufferPool;
 
 const VBO = @import("../rendering/VBO.zig");
 const IBO = @import("../rendering/IBO.zig");
@@ -98,8 +97,6 @@ cell_set_ibo: std.AutoHashMapUnmanaged(*const SurfaceMesh.CellSetGen, IBO),
 // updated upon calls to surfaceMeshDataUpdated
 data_last_update: std.AutoHashMapUnmanaged(*const DataGen, std.Io.Timestamp),
 
-index_buffer_pool: BufferPool(u32),
-
 pub fn init(io: std.Io, allocator: std.mem.Allocator) !SurfaceMeshStore {
     return .{
         .io = io,
@@ -110,7 +107,6 @@ pub fn init(io: std.Io, allocator: std.mem.Allocator) !SurfaceMeshStore {
         .data_vbo = .empty,
         .cell_set_ibo = .empty,
         .data_last_update = .empty,
-        .index_buffer_pool = try .init(io, allocator, 1024, 64, 32),
     };
 }
 
@@ -144,8 +140,6 @@ pub fn deinit(sms: *SurfaceMeshStore) void {
     sms.cell_set_ibo.deinit(sms.allocator);
 
     sms.data_last_update.deinit(sms.allocator);
-
-    sms.index_buffer_pool.deinit();
 }
 
 pub fn addListener(sms: *SurfaceMeshStore, module: *Module) !void {
@@ -169,7 +163,7 @@ pub fn createSurfaceMesh(sms: *SurfaceMeshStore, name: []const u8) !*SurfaceMesh
     // create and init the SurfaceMesh
     var sm = try sms.allocator.create(SurfaceMesh);
     errdefer sms.allocator.destroy(sm);
-    try sm.init(sms.allocator, sms.io, &sms.index_buffer_pool);
+    try sm.init(sms.allocator, sms.io);
     errdefer sm.deinit();
 
     // register the SurfaceMesh in the SurfaceMeshStore to make it available in the UI and for other modules
@@ -180,12 +174,8 @@ pub fn createSurfaceMesh(sms: *SurfaceMeshStore, name: []const u8) !*SurfaceMesh
     const std_data_info = @typeInfo(SurfaceMeshStdData).@"union";
     inline for (std_data_info.field_names, std_data_info.field_types) |field_name, field_type| {
         if (@field(info.std_datas, field_name) == null) {
-            const maybe_data = sm.addData(@typeInfo(field_type).optional.child.CellType, @typeInfo(field_type).optional.child.DataType, field_name);
-            if (maybe_data) |data| {
-                sms.setSurfaceMeshStdData(sm, @unionInit(SurfaceMeshStdData, field_name, data));
-            } else |err| {
-                zgp_log.err("Error adding {s} ({s}: {s}) data: {}", .{ field_name, @tagName(@typeInfo(field_type).optional.child.CellType), @typeName(@typeInfo(field_type).optional.child.DataType), err });
-            }
+            const data = try sm.addData(@typeInfo(field_type).optional.child.CellType, @typeInfo(field_type).optional.child.DataType, field_name);
+            sms.setSurfaceMeshStdData(sm, @unionInit(SurfaceMeshStdData, field_name, data));
         }
     }
 
@@ -834,7 +824,8 @@ pub fn loadSurfaceMeshFromFile(sms: *SurfaceMeshStore, filename: []const u8) !*S
     const sm = try sms.createSurfaceMesh(std.fs.path.basename(filename));
     errdefer sms.destroySurfaceMesh(sm);
 
-    var vertex_position = try sm.addData(.vertex, Vec3f, "position");
+    const info = sms.surface_meshes_info.getPtr(sm).?;
+    var vertex_position = info.std_datas.vertex_position.?;
     var darts_of_vertex = try sm.addData(.vertex, std.ArrayList(SurfaceMesh.Dart), "darts_of_vertex");
     defer sm.removeData(darts_of_vertex);
     var darts_array_lists_arena = std.heap.ArenaAllocator.init(sms.allocator);

@@ -26,6 +26,8 @@ pub fn build(b: *std.Build) void {
             .{},
     });
     const optimize = b.standardOptimizeOption(.{});
+    const debug_deps = b.option(bool, "debug-deps", "Build C/C++ dependencies in debug mode when zgp is built in debug mode") orelse false;
+    const deps_optimize: std.lang.Optimize = if (!debug_deps and optimize == .debug) .fast else optimize;
 
     // EXE MODULE
 
@@ -55,7 +57,7 @@ pub fn build(b: *std.Build) void {
 
     const predicates_dep = b.dependency("predicates", .{
         .target = target,
-        .optimize = optimize,
+        .optimize = deps_optimize,
         // .lto = lto,
     });
     const predicates_lib = predicates_dep.artifact("predicates");
@@ -67,7 +69,7 @@ pub fn build(b: *std.Build) void {
 
     const ceigen_dep = b.dependency("ceigen", .{
         .target = target,
-        .optimize = optimize,
+        .optimize = deps_optimize,
         // .lto = lto,
     });
     const ceigen_lib = ceigen_dep.artifact("ceigen");
@@ -79,7 +81,7 @@ pub fn build(b: *std.Build) void {
 
     const clibacc_dep = b.dependency("clibacc", .{
         .target = target,
-        .optimize = optimize,
+        .optimize = deps_optimize,
         // .lto = lto,
     });
     const clibacc_lib = clibacc_dep.artifact("clibacc");
@@ -89,7 +91,7 @@ pub fn build(b: *std.Build) void {
 
     // GL_BINDINGS
 
-    const gl_bindings = zigglgen.generateBindingsModule(b, .{
+    const gl_bindings = zigglgen.generateModule(b, .{
         .api = .gl,
         .version = .@"4.6",
         .profile = .core,
@@ -101,7 +103,7 @@ pub fn build(b: *std.Build) void {
 
     const sdl_dep = b.dependency("sdl", .{
         .target = target,
-        .optimize = optimize,
+        .optimize = deps_optimize,
         // .lto = lto,
         //.preferred_linkage = .static,
         //.strip = null,
@@ -118,7 +120,7 @@ pub fn build(b: *std.Build) void {
 
     const cimgui_dep = b.dependency("cimgui_zig", .{
         .target = target,
-        .optimize = optimize,
+        .optimize = deps_optimize,
         // .lto = lto,
         .platforms = &[_]cimgui.Platform{.sdl3},
         .renderers = &[_]cimgui.Renderer{.opengl3},
@@ -178,7 +180,14 @@ pub fn build(b: *std.Build) void {
     textured_mod.addImport("zstbi", zstbi_dep.module("root"));
     const textured = b.addInstallArtifact(b.addExecutable(.{ .name = "zgp-textured", .root_module = textured_mod }), .{});
     b.getInstallStep().dependOn(&textured.step);
-    b.step("textured", "Build the automatic textured mesh viewer").dependOn(&textured.step);
+    const textured_step = b.step("textured", "Build the automatic textured mesh viewer");
+    textured_step.dependOn(&textured.step);
+
+    for ([_][]const u8{ "DroidSans.ttf", "fa-regular-400.ttf", "fa-solid-900.ttf" }) |font| {
+        const install_font = b.addInstallFile(b.path(b.fmt("src/ui/{s}", .{font})), b.fmt("share/zgp/fonts/{s}", .{font}));
+        b.getInstallStep().dependOn(&install_font.step);
+        textured_step.dependOn(&install_font.step);
+    }
 
     // RUN CMD
 
