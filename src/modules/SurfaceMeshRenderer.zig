@@ -176,7 +176,7 @@ pub fn surfaceMeshStdDataChanged(
     switch (std_data) {
         .vertex_position => |maybe_vertex_position| {
             if (maybe_vertex_position) |vertex_position| {
-                const position_vbo: VBO = smr.app_ctx.surface_mesh_store.dataVBO(.vertex, Vec3f, vertex_position);
+                const position_vbo: VBO = smr.app_ctx.surface_mesh_store.dataVBO(vertex_position.gen());
                 p.point_sphere_shader_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
                 p.point_sphere_scalar_per_vertex_shader_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
                 p.point_sphere_rgb_per_vertex_shader_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
@@ -272,7 +272,7 @@ fn setSurfaceMeshDrawVerticesColorData(
                 .vertex => {
                     p.draw_vertices_color.vertex_scalar_data = data;
                     if (p.draw_vertices_color.vertex_scalar_data) |scalar| {
-                        const scalar_vbo = smr.app_ctx.surface_mesh_store.dataVBO(.vertex, f32, scalar);
+                        const scalar_vbo = smr.app_ctx.surface_mesh_store.dataVBO(scalar.gen());
                         p.point_sphere_scalar_per_vertex_shader_parameters.setVertexAttribArray(.scalar, scalar_vbo, 0, 0);
                     } else {
                         p.point_sphere_scalar_per_vertex_shader_parameters.unsetVertexAttribArray(.scalar);
@@ -291,7 +291,7 @@ fn setSurfaceMeshDrawVerticesColorData(
                 .vertex => {
                     p.draw_vertices_color.vertex_rgb_data = data;
                     if (p.draw_vertices_color.vertex_rgb_data) |rgb| {
-                        const rgb_vbo = smr.app_ctx.surface_mesh_store.dataVBO(.vertex, Vec3f, rgb);
+                        const rgb_vbo = smr.app_ctx.surface_mesh_store.dataVBO(rgb.gen());
                         p.point_sphere_rgb_per_vertex_shader_parameters.setVertexAttribArray(.rgb, rgb_vbo, 0, 0);
                     } else {
                         p.point_sphere_rgb_per_vertex_shader_parameters.unsetVertexAttribArray(.rgb);
@@ -324,7 +324,7 @@ fn setSurfaceMeshDrawFacesColorData(
                 .vertex => {
                     p.draw_faces_color.vertex_scalar_data = data;
                     if (p.draw_faces_color.vertex_scalar_data) |scalar| {
-                        const scalar_vbo = smr.app_ctx.surface_mesh_store.dataVBO(.vertex, f32, scalar);
+                        const scalar_vbo = smr.app_ctx.surface_mesh_store.dataVBO(scalar.gen());
                         p.tri_flat_scalar_per_vertex_shader_parameters.setVertexAttribArray(.scalar, scalar_vbo, 0, 0);
                     } else {
                         p.tri_flat_scalar_per_vertex_shader_parameters.unsetVertexAttribArray(.scalar);
@@ -335,7 +335,7 @@ fn setSurfaceMeshDrawFacesColorData(
                 .face => {
                     p.draw_faces_color.face_scalar_data = data;
                     if (p.draw_faces_color.face_scalar_data) |scalar| {
-                        const scalar_vbo = smr.app_ctx.surface_mesh_store.dataVBO(.face, f32, scalar);
+                        const scalar_vbo = smr.app_ctx.surface_mesh_store.dataVBO(scalar.gen());
                         p.tri_flat_scalar_per_face_shader_parameters.face_scalar_buffer = scalar_vbo;
                     } else {
                         p.tri_flat_scalar_per_face_shader_parameters.face_scalar_buffer = null;
@@ -356,7 +356,7 @@ fn setSurfaceMeshDrawFacesColorData(
                         2 => {
                             p.draw_faces_color.vertex_uv_data = data;
                             if (p.draw_faces_color.vertex_uv_data) |uv| {
-                                const uv_vbo = smr.app_ctx.surface_mesh_store.dataVBO(.vertex, Vec2f, uv);
+                                const uv_vbo = smr.app_ctx.surface_mesh_store.dataVBO(uv.gen());
                                 p.tri_flat_uv_per_vertex_shader_parameters.setVertexAttribArray(.uv, uv_vbo, 0, 0);
                             } else {
                                 p.tri_flat_uv_per_vertex_shader_parameters.unsetVertexAttribArray(.uv);
@@ -365,7 +365,7 @@ fn setSurfaceMeshDrawFacesColorData(
                         3 => {
                             p.draw_faces_color.vertex_rgb_data = data;
                             if (p.draw_faces_color.vertex_rgb_data) |rgb| {
-                                const rgb_vbo = smr.app_ctx.surface_mesh_store.dataVBO(.vertex, Vec3f, rgb);
+                                const rgb_vbo = smr.app_ctx.surface_mesh_store.dataVBO(rgb.gen());
                                 p.tri_flat_rgb_per_vertex_shader_parameters.setVertexAttribArray(.rgb, rgb_vbo, 0, 0);
                             } else {
                                 p.tri_flat_rgb_per_vertex_shader_parameters.unsetVertexAttribArray(.rgb);
@@ -377,7 +377,7 @@ fn setSurfaceMeshDrawFacesColorData(
                 .face => {
                     p.draw_faces_color.face_rgb_data = data;
                     if (p.draw_faces_color.face_rgb_data) |rgb| {
-                        const rgb_vbo = smr.app_ctx.surface_mesh_store.dataVBO(.face, Vec3f, rgb);
+                        const rgb_vbo = smr.app_ctx.surface_mesh_store.dataVBO(rgb.gen());
                         p.tri_flat_rgb_per_face_shader_parameters.face_rgb_buffer = rgb_vbo;
                     } else {
                         p.tri_flat_rgb_per_face_shader_parameters.face_rgb_buffer = null;
@@ -399,6 +399,10 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
     while (sm_it.next()) |entry| {
         const sm = entry.value_ptr.*;
         const p = smr.parameters.getPtr(sm).?;
+        if (!(p.draw_faces or p.draw_edges or p.draw_vertices or p.draw_boundaries)) continue;
+        const info = smr.app_ctx.surface_mesh_store.surfaceMeshInfo(sm);
+        const vertex_position = info.std_datas.vertex_position orelse continue;
+        smr.app_ctx.surface_mesh_store.syncDataVBO(.vertex, Vec3f, vertex_position);
         if (p.draw_faces) {
             const triangles_ibo = smr.app_ctx.surface_mesh_store.primitiveIBO(sm, .triangles);
             gl.Enable(gl.POLYGON_OFFSET_FILL);
@@ -412,16 +416,19 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                 .vertex => {
                     switch (p.draw_faces_color.type) {
                         .scalar => {
+                            if (p.draw_faces_color.vertex_scalar_data) |s| smr.app_ctx.surface_mesh_store.syncDataVBO(.vertex, f32, s);
                             p.tri_flat_scalar_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_scalar_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.tri_flat_scalar_per_vertex_shader_parameters.draw(triangles_ibo);
                         },
                         .uv => {
+                            if (p.draw_faces_color.vertex_uv_data) |uv| smr.app_ctx.surface_mesh_store.syncDataVBO(.vertex, Vec2f, uv);
                             p.tri_flat_uv_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_uv_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.tri_flat_uv_per_vertex_shader_parameters.draw(triangles_ibo);
                         },
                         .rgb => {
+                            if (p.draw_faces_color.vertex_rgb_data) |rgb| smr.app_ctx.surface_mesh_store.syncDataVBO(.vertex, Vec3f, rgb);
                             p.tri_flat_rgb_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_rgb_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.tri_flat_rgb_per_vertex_shader_parameters.draw(triangles_ibo);
@@ -431,6 +438,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                 .face => {
                     switch (p.draw_faces_color.type) {
                         .scalar => {
+                            if (p.draw_faces_color.face_scalar_data) |s| smr.app_ctx.surface_mesh_store.syncDataVBO(.face, f32, s);
                             p.tri_flat_scalar_per_face_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_scalar_per_face_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.tri_flat_scalar_per_face_shader_parameters.draw(triangles_ibo);
@@ -439,6 +447,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                             // not supported
                         },
                         .rgb => {
+                            if (p.draw_faces_color.face_rgb_data) |rgb| smr.app_ctx.surface_mesh_store.syncDataVBO(.face, Vec3f, rgb);
                             p.tri_flat_rgb_per_face_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_rgb_per_face_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.tri_flat_rgb_per_face_shader_parameters.draw(triangles_ibo);
@@ -478,6 +487,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                 .vertex => {
                     switch (p.draw_vertices_color.type) {
                         .scalar => {
+                            if (p.draw_vertices_color.vertex_scalar_data) |s| smr.app_ctx.surface_mesh_store.syncDataVBO(.vertex, f32, s);
                             p.point_sphere_scalar_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.point_sphere_scalar_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.point_sphere_scalar_per_vertex_shader_parameters.draw(points_ibo);
@@ -486,6 +496,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                             // not supported
                         },
                         .rgb => {
+                            if (p.draw_vertices_color.vertex_rgb_data) |rgb| smr.app_ctx.surface_mesh_store.syncDataVBO(.vertex, Vec3f, rgb);
                             p.point_sphere_rgb_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.point_sphere_rgb_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.point_sphere_rgb_per_vertex_shader_parameters.draw(points_ibo);
