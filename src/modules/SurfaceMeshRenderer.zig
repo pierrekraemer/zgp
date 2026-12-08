@@ -398,33 +398,33 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
     var sm_it = smr.app_ctx.surface_mesh_store.surface_meshes.iterator();
     while (sm_it.next()) |entry| {
         const sm = entry.value_ptr.*;
-        const info = smr.app_ctx.surface_mesh_store.surfaceMeshInfo(sm);
         const p = smr.parameters.getPtr(sm).?;
         if (p.draw_faces) {
+            const triangles_ibo = smr.app_ctx.surface_mesh_store.primitiveIBO(sm, .triangles);
             gl.Enable(gl.POLYGON_OFFSET_FILL);
             gl.PolygonOffset(1.0, 1.0);
             switch (p.draw_faces_color.defined_on) {
                 .global => {
                     p.tri_flat_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                     p.tri_flat_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                    p.tri_flat_shader_parameters.draw(info.triangles_ibo);
+                    p.tri_flat_shader_parameters.draw(triangles_ibo);
                 },
                 .vertex => {
                     switch (p.draw_faces_color.type) {
                         .scalar => {
                             p.tri_flat_scalar_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_scalar_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                            p.tri_flat_scalar_per_vertex_shader_parameters.draw(info.triangles_ibo);
+                            p.tri_flat_scalar_per_vertex_shader_parameters.draw(triangles_ibo);
                         },
                         .uv => {
                             p.tri_flat_uv_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_uv_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                            p.tri_flat_uv_per_vertex_shader_parameters.draw(info.triangles_ibo);
+                            p.tri_flat_uv_per_vertex_shader_parameters.draw(triangles_ibo);
                         },
                         .rgb => {
                             p.tri_flat_rgb_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_rgb_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                            p.tri_flat_rgb_per_vertex_shader_parameters.draw(info.triangles_ibo);
+                            p.tri_flat_rgb_per_vertex_shader_parameters.draw(triangles_ibo);
                         },
                     }
                 },
@@ -433,7 +433,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                         .scalar => {
                             p.tri_flat_scalar_per_face_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_scalar_per_face_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                            p.tri_flat_scalar_per_face_shader_parameters.draw(info.triangles_ibo);
+                            p.tri_flat_scalar_per_face_shader_parameters.draw(triangles_ibo);
                         },
                         .uv => {
                             // not supported
@@ -441,7 +441,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                         .rgb => {
                             p.tri_flat_rgb_per_face_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_rgb_per_face_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                            p.tri_flat_rgb_per_face_shader_parameters.draw(info.triangles_ibo);
+                            p.tri_flat_rgb_per_face_shader_parameters.draw(triangles_ibo);
                         },
                     }
                 },
@@ -449,12 +449,13 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
             gl.Disable(gl.POLYGON_OFFSET_FILL);
         }
         if (p.draw_edges) {
+            const lines_ibo = smr.app_ctx.surface_mesh_store.primitiveIBO(sm, .lines);
             if (p.draw_edges_as_cylinders) {
                 gl.Enable(gl.CULL_FACE);
                 gl.CullFace(gl.BACK);
                 p.line_cylinder_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                 p.line_cylinder_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                p.line_cylinder_shader_parameters.draw(info.lines_ibo);
+                p.line_cylinder_shader_parameters.draw(lines_ibo);
                 gl.Disable(gl.CULL_FACE);
             } else {
                 p.line_shader_parameters.model_view_matrix = @bitCast(view_matrix);
@@ -463,22 +464,23 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                     @floatFromInt(smr.app_ctx.view.width),
                     @floatFromInt(smr.app_ctx.view.height),
                 };
-                p.line_shader_parameters.draw(info.lines_ibo);
+                p.line_shader_parameters.draw(lines_ibo);
             }
         }
         if (p.draw_vertices) {
+            const points_ibo = smr.app_ctx.surface_mesh_store.primitiveIBO(sm, .points);
             switch (p.draw_vertices_color.defined_on) {
                 .global => {
                     p.point_sphere_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                     p.point_sphere_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                    p.point_sphere_shader_parameters.draw(info.points_ibo);
+                    p.point_sphere_shader_parameters.draw(points_ibo);
                 },
                 .vertex => {
                     switch (p.draw_vertices_color.type) {
                         .scalar => {
                             p.point_sphere_scalar_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.point_sphere_scalar_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                            p.point_sphere_scalar_per_vertex_shader_parameters.draw(info.points_ibo);
+                            p.point_sphere_scalar_per_vertex_shader_parameters.draw(points_ibo);
                         },
                         .uv => {
                             // not supported
@@ -486,7 +488,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                         .rgb => {
                             p.point_sphere_rgb_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.point_sphere_rgb_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                            p.point_sphere_rgb_per_vertex_shader_parameters.draw(info.points_ibo);
+                            p.point_sphere_rgb_per_vertex_shader_parameters.draw(points_ibo);
                         },
                     }
                 },
@@ -498,7 +500,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
             gl.CullFace(gl.BACK);
             p.boundary_shader_parameters.model_view_matrix = @bitCast(view_matrix);
             p.boundary_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-            p.boundary_shader_parameters.draw(info.boundaries_ibo);
+            p.boundary_shader_parameters.draw(smr.app_ctx.surface_mesh_store.primitiveIBO(sm, .boundaries));
             gl.Disable(gl.CULL_FACE);
         }
     }

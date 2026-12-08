@@ -17,7 +17,8 @@ Every store follows the exact same structural blueprint:
    - Contains the model's `std_datas`, primitive `IBO`s, and optional spatial index (`TrianglesBVH` or `PointsKDTree`) with its own `*_last_update` timestamp.
 3. **Lazy GPU Buffer Caching**:
    - `data_vbo: AutoHashMapUnmanaged(*const DataGen, VBO)`: Created lazily on first call to `store.dataVBO(...)` (filling from `data.data.storage.items`) and automatically re-uploaded whenever `store.*DataUpdated(...)` is called.
-   - `cell_set_ibo` (`SurfaceMeshStore` only): Maps `*const SurfaceMesh.CellSetGen` → `IBO`, lazily created in `cellSetIBO(...)` and updated on `surfaceMeshCellSetUpdated(...)`.
+   - Primitive `IBO`s in `SurfaceMeshInfo` (`points_ibo`, `lines_ibo`, `triangles_ibo`, `boundaries_ibo`): Marked dirty on `surfaceMeshConnectivityUpdated(...)` and lazily created/filled on first `primitiveIBO(...)` query during rendering.
+   - `cell_set_ibo` (`SurfaceMeshStore` only): Maps `*const SurfaceMesh.CellSetGen` → `LazyIBO`, lazily created/filled in `cellSetIBO(...)` and marked dirty on `surfaceMeshCellSetUpdated(...)`.
 4. **Timestamp Tracking (`data_last_update`)**:
    - Maps `*const DataGen` → `std.Io.Timestamp`, refreshed on every `store.*DataUpdated(...)` call.
    - Enables reactive staleness checks across `*StdDatas` modules, BVH buttons, and KDTree buttons without manual dirty flags scattered across algorithms.
@@ -73,7 +74,7 @@ Algorithm / Module mutates SurfaceMesh
   +--> Topology changed:
   |      call store.surfaceMeshConnectivityUpdated(sm)
   |        |-- 1. run sm.checkIntegrity() (debug builds) + recount nb_boundary_darts
-  |        |-- 2. rebuild points / lines / triangles / boundaries IBOs
+  |        |-- 2. mark points / lines / triangles / boundaries IBOs dirty (lazily filled on primitiveIBO)
   |        |-- 3. rebuild all CellSets + fire surfaceMeshCellSetUpdated(...)
   |        +-- 4. notify listeners: module.surfaceMeshConnectivityUpdated(sm)
   |

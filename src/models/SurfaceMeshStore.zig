@@ -42,10 +42,30 @@ pub const SurfaceMeshStdDatas = struct {
 pub const SurfaceMeshStdData = types_utils.UnionFromStruct(SurfaceMeshStdDatas);
 pub const SurfaceMeshStdDataTag = std.meta.Tag(SurfaceMeshStdData);
 
+pub const Primitive = enum {
+    points,
+    lines,
+    triangles,
+    boundaries,
+};
+
+const LazyIBO = struct {
+    ibo: ?IBO = null,
+    dirty: bool = true,
+
+    pub fn deinit(self: *LazyIBO) void {
+        if (self.ibo) |*ibo| {
+            ibo.deinit();
+        }
+        self.ibo = null;
+        self.dirty = true;
+    }
+};
+
 /// This struct holds information related to a SurfaceMesh, including:
 /// - standard datas,
 /// - BVH,
-/// - primitve IBOs (for rendering).
+/// - primitive IBOs (for rendering).
 /// The SurfaceMeshInfo associated with a SurfaceMesh is accessible via the surfaceMeshInfo function.
 const SurfaceMeshInfo = struct {
     std_datas: SurfaceMeshStdDatas = .{},
@@ -53,19 +73,11 @@ const SurfaceMeshInfo = struct {
     bvh: bvh.TrianglesBVH = .{},
     bvh_last_update: ?std.Io.Timestamp = null,
 
-    points_ibo: IBO,
-    lines_ibo: IBO,
-    triangles_ibo: IBO,
-    boundaries_ibo: IBO,
+    points_ibo: LazyIBO = .{},
+    lines_ibo: LazyIBO = .{},
+    triangles_ibo: LazyIBO = .{},
+    boundaries_ibo: LazyIBO = .{},
 
-    pub fn init() SurfaceMeshInfo {
-        return .{
-            .points_ibo = .init(),
-            .lines_ibo = .init(),
-            .triangles_ibo = .init(),
-            .boundaries_ibo = .init(),
-        };
-    }
     pub fn deinit(smi: *SurfaceMeshInfo) void {
         smi.bvh.deinit();
         smi.points_ibo.deinit();
@@ -90,9 +102,9 @@ selected_model: *ModelSelection = undefined, // set in AppContext wireUp
 // and updated upon calls to surfaceMeshDataUpdated function
 data_vbo: std.AutoHashMapUnmanaged(*const DataGen, VBO),
 // each CellSet can be associated with an IBO
-// once an IBO has been requested for a CellSet (in cellSetIBO function) it is stored in this map
-// and updated upon calls to surfaceMeshCellSetUpdated function
-cell_set_ibo: std.AutoHashMapUnmanaged(*const SurfaceMesh.CellSetGen, IBO),
+// once an IBO has been requested for a CellSet (in cellSetIBO function) it is stored in this map,
+// marked dirty upon calls to surfaceMeshCellSetUpdated, and lazily filled on the next cellSetIBO call
+cell_set_ibo: std.AutoHashMapUnmanaged(*const SurfaceMesh.CellSetGen, LazyIBO),
 // stores the last update time for each DataGen
 // updated upon calls to surfaceMeshDataUpdated
 data_last_update: std.AutoHashMapUnmanaged(*const DataGen, std.Io.Timestamp),
@@ -194,7 +206,7 @@ pub fn registerSurfaceMesh(sms: *SurfaceMeshStore, name: []const u8, sm: *Surfac
     errdefer _ = sms.surface_meshes.swapRemove(owned_name);
 
     // store the SurfaceMeshInfo in the map
-    try sms.surface_meshes_info.put(sms.allocator, sm, .init());
+    try sms.surface_meshes_info.put(sms.allocator, sm, .{});
 
     // dispatch call to listeners
     for (sms.listeners.items) |module| {
@@ -285,19 +297,11 @@ pub fn surfaceMeshConnectivityUpdated(sms: *SurfaceMeshStore, sm: *SurfaceMesh) 
     }
     sm.nb_boundary_darts = nb_boundary_darts;
 
-    // update the different primitives IBO
-    info.points_ibo.fillFromSurfaceMesh(sm, .vertex, sms.allocator) catch |err| {
-        zgp_log.err("Failed to fill points IBO for SurfaceMesh: {}", .{err});
-    };
-    info.lines_ibo.fillFromSurfaceMesh(sm, .edge, sms.allocator) catch |err| {
-        zgp_log.err("Failed to fill lines IBO for SurfaceMesh: {}", .{err});
-    };
-    info.triangles_ibo.fillFromSurfaceMesh(sm, .face, sms.allocator) catch |err| {
-        zgp_log.err("Failed to fill triangles IBO for SurfaceMesh: {}", .{err});
-    };
-    info.boundaries_ibo.fillFromSurfaceMeshBoundary(sm, sms.allocator) catch |err| {
-        zgp_log.err("Failed to fill boundaries IBO for SurfaceMesh: {}", .{err});
-    };
+    // mark the different primitives IBOs dirty so they are lazily filled on next render
+    info.points_ibo.dirty = true;
+    info.lines_ibo.dirty = true;
+    info.triangles_ibo.dirty = true;
+    info.boundaries_ibo.dirty = true;
 
     // update the cells sets
     var vertex_sets_it = sm.vertex_sets.valueIterator();
@@ -334,12 +338,9 @@ pub fn surfaceMeshCellSetUpdated(
     comptime cell_type: SurfaceMesh.CellType,
     cell_set: *const SurfaceMesh.CellSet(cell_type),
 ) void {
-    // if it exists, update the IBO with the data
-    const maybe_ibo = sms.cell_set_ibo.getPtr(cell_set.gen());
-    if (maybe_ibo) |ibo| {
-        ibo.fillFromSurfaceMeshCellSlice(sm, cell_set.cells.items, sms.allocator) catch |err| {
-            zgp_log.err("Failed to fill cell set IBO for SurfaceMesh: {}", .{err});
-        };
+    // if an IBO exists for this CellSet, mark it dirty so it is lazily filled on next render
+    if (sms.cell_set_ibo.getPtr(cell_set.gen())) |lazy_ibo| {
+        lazy_ibo.dirty = true;
     }
 
     // dispatch call to listeners
@@ -365,23 +366,69 @@ pub fn dataVBO(
     return vbo.value_ptr.*;
 }
 
+pub fn primitiveIBO(
+    sms: *SurfaceMeshStore,
+    sm: *SurfaceMesh,
+    primitive: Primitive,
+) IBO {
+    const info = sms.surface_meshes_info.getPtr(sm).?;
+    const lazy_ibo = switch (primitive) {
+        .points => &info.points_ibo,
+        .lines => &info.lines_ibo,
+        .triangles => &info.triangles_ibo,
+        .boundaries => &info.boundaries_ibo,
+    };
+    if (lazy_ibo.ibo == null) {
+        lazy_ibo.ibo = .init();
+    }
+    if (lazy_ibo.dirty) {
+        const res = switch (primitive) {
+            .points => lazy_ibo.ibo.?.fillFromSurfaceMesh(sm, .vertex, sms.allocator),
+            .lines => lazy_ibo.ibo.?.fillFromSurfaceMesh(sm, .edge, sms.allocator),
+            .triangles => lazy_ibo.ibo.?.fillFromSurfaceMesh(sm, .face, sms.allocator),
+            .boundaries => lazy_ibo.ibo.?.fillFromSurfaceMeshBoundary(sm, sms.allocator),
+        };
+        if (res) {
+            lazy_ibo.dirty = false;
+        } else |err| {
+            zgp_log.err("Failed to fill {s} IBO for SurfaceMesh: {}", .{ @tagName(primitive), err });
+            lazy_ibo.ibo.?.fillFromIndexSlice(&.{}, &.{});
+        }
+    }
+    return lazy_ibo.ibo.?;
+}
+
 pub fn cellSetIBO(
     sms: *SurfaceMeshStore,
     comptime cell_type: SurfaceMesh.CellType,
     cell_set: *const SurfaceMesh.CellSet(cell_type),
 ) IBO {
-    const ibo = sms.cell_set_ibo.getOrPut(sms.allocator, cell_set.gen()) catch |err| {
+    const entry = sms.cell_set_ibo.getOrPut(sms.allocator, cell_set.gen()) catch |err| {
         zgp_log.err("Failed to get or add IBO in the registry: {}", .{err});
-        return IBO.init(); // return a dummy IBO
-    };
-    if (!ibo.found_existing) {
-        ibo.value_ptr.* = IBO.init();
-        ibo.value_ptr.fillFromSurfaceMeshCellSlice(cell_set.cell_set_gen.surface_mesh, cell_set.cells.items, sms.allocator) catch |err| {
-            zgp_log.err("Failed to fill cell set IBO for SurfaceMesh: {}", .{err});
-            return IBO.init(); // return a dummy IBO
+        var dummy: IBO = .{};
+        dummy.primitive = switch (cell_type) {
+            .vertex => .points,
+            .edge => .lines,
+            .face => .triangles,
+            else => unreachable,
         };
+        return dummy;
+    };
+    if (!entry.found_existing) {
+        entry.value_ptr.* = .{};
     }
-    return ibo.value_ptr.*;
+    if (entry.value_ptr.ibo == null) {
+        entry.value_ptr.ibo = .init();
+    }
+    if (entry.value_ptr.dirty) {
+        if (entry.value_ptr.ibo.?.fillFromSurfaceMeshCellSlice(cell_set.cell_set_gen.surface_mesh, cell_set.cells.items, sms.allocator)) {
+            entry.value_ptr.dirty = false;
+        } else |err| {
+            zgp_log.err("Failed to fill cell set IBO for SurfaceMesh: {}", .{err});
+            entry.value_ptr.ibo.?.fillFromIndexSlice(&.{}, &.{});
+        }
+    }
+    return entry.value_ptr.ibo.?;
 }
 
 pub fn dataLastUpdate(sms: *SurfaceMeshStore, data_gen: *const DataGen) ?std.Io.Timestamp {
