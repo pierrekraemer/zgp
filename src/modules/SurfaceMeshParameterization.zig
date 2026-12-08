@@ -121,6 +121,7 @@ const ParameterizationData = struct {
         vertex_position: SurfaceMesh.VertexData(Vec3f),
         face_normal: SurfaceMesh.FaceData(Vec3f),
         poisson_radius: f32,
+        avoidance_bias: ?sampling.AvoidanceBiasConfig,
     ) !void {
         if (pd.samples) |samples| {
             samples.clearRetainingCapacity();
@@ -136,18 +137,34 @@ const ParameterizationData = struct {
 
         const t = std.Io.Timestamp.now(pd.app_ctx.io, .real);
 
-        try sampling.poissonDiskSamplePointsOnSurface(
-            pd.app_ctx.allocator,
-            pd.app_ctx.rng.random(),
-            pd.surface_mesh,
-            sm_bvh,
-            vertex_position,
-            face_normal,
-            pd.samples.?,
-            &pd.sample_position,
-            &pd.sample_surface_point,
-            poisson_radius,
-        );
+        if (avoidance_bias) |bias_config| {
+            try sampling.biasedPoissonDiskSamplePointsOnSurface(
+                pd.app_ctx.allocator,
+                pd.app_ctx.rng.random(),
+                pd.surface_mesh,
+                sm_bvh,
+                vertex_position,
+                face_normal,
+                pd.samples.?,
+                &pd.sample_position,
+                &pd.sample_surface_point,
+                poisson_radius,
+                bias_config,
+            );
+        } else {
+            try sampling.poissonDiskSamplePointsOnSurface(
+                pd.app_ctx.allocator,
+                pd.app_ctx.rng.random(),
+                pd.surface_mesh,
+                sm_bvh,
+                vertex_position,
+                face_normal,
+                pd.samples.?,
+                &pd.sample_position,
+                &pd.sample_surface_point,
+                poisson_radius,
+            );
+        }
 
         // snap samples to vertices
         // set of vertices that already have a sample snapped to them, to avoid snapping multiple samples to the same vertex
@@ -934,6 +951,11 @@ pub fn rightPanel(m: *Module) void {
 
     const UiData = struct {
         var poisson_radius: f32 = 0.03;
+        var curvature_biased: bool = false;
+        var num_buckets: c_int = 6;
+        var max_valid_candidates: c_int = 5;
+        var use_hard_reject: bool = false;
+        var hard_reject_threshold: f32 = 0.8;
         var selected_vertex_set: ?*SurfaceMesh.VertexSet = null;
     };
 
@@ -948,19 +970,47 @@ pub fn rightPanel(m: *Module) void {
         c.ImGui_PushID("Minimum distance");
         _ = c.ImGui_InputFloat("", @ptrCast(&UiData.poisson_radius));
         c.ImGui_PopID();
+        _ = c.ImGui_Checkbox("Curvature biased", &UiData.curvature_biased);
+        if (UiData.curvature_biased) {
+            c.ImGui_Text("Buckets");
+            c.ImGui_PushID("BiasBuckets");
+            _ = c.ImGui_SliderIntEx("", &UiData.num_buckets, 1, 16, "%d", c.ImGuiSliderFlags_AlwaysClamp);
+            c.ImGui_PopID();
+            c.ImGui_Text("Max valid candidates");
+            c.ImGui_PushID("BiasMaxValidCandidates");
+            _ = c.ImGui_SliderIntEx("", &UiData.max_valid_candidates, 1, 20, "%d", c.ImGuiSliderFlags_AlwaysClamp);
+            c.ImGui_PopID();
+            _ = c.ImGui_Checkbox("Hard reject threshold", &UiData.use_hard_reject);
+            if (UiData.use_hard_reject) {
+                c.ImGui_PushID("BiasHardRejectThreshold");
+                _ = c.ImGui_SliderFloatEx("", &UiData.hard_reject_threshold, 0.0, 1.0, "%.2f", c.ImGuiSliderFlags_AlwaysClamp);
+                c.ImGui_PopID();
+            }
+        }
+        const curvature_datas = smp.app_ctx.surface_mesh_curvature.surfaceMeshCurvatureDatas(sm);
         const disabled =
             !info.bvh.initialized or
             info.std_datas.vertex_position == null or
-            info.std_datas.face_normal == null;
+            info.std_datas.face_normal == null or
+            (UiData.curvature_biased and curvature_datas.vertex_kgaussian == null);
         if (disabled) {
             c.ImGui_BeginDisabled(true);
         }
         if (c.ImGui_ButtonEx("Generate samples", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
+            const avoidance_bias: ?sampling.AvoidanceBiasConfig = if (UiData.curvature_biased) .{
+                .avoidance = curvature_datas.vertex_kgaussian.?,
+                .transform = .abs,
+                .vertex_area = info.std_datas.vertex_area,
+                .num_buckets = @intCast(@max(UiData.num_buckets, 1)),
+                .max_valid_candidates = @intCast(@max(UiData.max_valid_candidates, 1)),
+                .hard_reject_threshold = if (UiData.use_hard_reject) UiData.hard_reject_threshold else null,
+            } else null;
             pd.generateSamples(
                 &info.bvh,
                 info.std_datas.vertex_position.?,
                 info.std_datas.face_normal.?,
                 UiData.poisson_radius,
+                avoidance_bias,
             ) catch |err| {
                 std.debug.print("Error during sampling: {}\n", .{err});
             };
@@ -972,6 +1022,7 @@ pub fn rightPanel(m: *Module) void {
                 \\ Following data should be available:
                 \\ - std vertex_position
                 \\ - std face_normal
+                \\ - Gaussian curvature (when curvature biased)
             );
             c.ImGui_EndDisabled();
         }
@@ -992,7 +1043,6 @@ pub fn rightPanel(m: *Module) void {
             if (pd.it_ctx == null) {
                 pd.it_ctx = intrinsic_triangulation.ITContext.init(
                     smp.app_ctx.allocator,
-                    smp.app_ctx.io,
                     smp.app_ctx.rng.random(),
                     sm,
                     info.std_datas.edge_length.?,

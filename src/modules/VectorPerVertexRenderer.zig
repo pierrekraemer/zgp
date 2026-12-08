@@ -210,8 +210,9 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
     var pc_it = vpvr.app_ctx.point_cloud_store.point_clouds.iterator();
     while (pc_it.next()) |entry| {
         const pc = entry.value_ptr.*;
-        const info = vpvr.app_ctx.point_cloud_store.pointCloudInfo(pc);
         const p = vpvr.point_cloud_parameters.getPtr(pc).?;
+        if (p.vertex_vector.point_cloud == null) continue;
+        const info = vpvr.app_ctx.point_cloud_store.pointCloudInfo(pc);
 
         gl.Enable(gl.CULL_FACE);
         gl.CullFace(gl.BACK);
@@ -224,14 +225,14 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
     var sm_it = vpvr.app_ctx.surface_mesh_store.surface_meshes.iterator();
     while (sm_it.next()) |entry| {
         const sm = entry.value_ptr.*;
-        const info = vpvr.app_ctx.surface_mesh_store.surfaceMeshInfo(sm);
         const p = vpvr.surface_mesh_parameters.getPtr(sm).?;
+        if (p.vertex_vector.surface_mesh == null) continue;
 
         gl.Enable(gl.CULL_FACE);
         gl.CullFace(gl.BACK);
         p.point_vector_shader_parameters.model_view_matrix = @bitCast(view_matrix);
         p.point_vector_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-        p.point_vector_shader_parameters.draw(info.points_ibo);
+        p.point_vector_shader_parameters.draw(vpvr.app_ctx.surface_mesh_store.primitiveIBO(sm, .points));
         gl.Disable(gl.CULL_FACE);
     }
 }

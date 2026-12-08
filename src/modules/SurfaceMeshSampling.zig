@@ -31,6 +31,7 @@ const SamplingData = struct {
     samples: *PointCloud = undefined,
     sample_position: PointCloud.PointData(Vec3f) = undefined,
     sample_surface_point: PointCloud.PointData(SurfacePoint) = undefined,
+    avoidance_data: ?SurfaceMesh.VertexData(f32) = null,
     initialized: bool = false,
 
     fn init(sd: *SamplingData, pointcloud_name: []const u8) !void {
@@ -80,9 +81,8 @@ const SamplingData = struct {
 
         const dst_data, _ = try sd.samples.getOrAddData(T, src_data.name());
 
-        var pctr: PointCloud.ParallelPointTaskRunner = try .init(sd.samples);
-        defer pctr.deinit();
-        try pctr.run(sd.app_ctx.io, Task{
+        const pctr: PointCloud.ParallelPointTaskRunner = try .init(sd.samples);
+        try pctr.run(Task{
             .surface_point = sd.sample_surface_point,
             .src_data = src_data,
             .dst_data = dst_data,
@@ -197,24 +197,41 @@ fn poissonDiskSampling(
     vertex_position: SurfaceMesh.VertexData(Vec3f),
     face_normal: SurfaceMesh.FaceData(Vec3f),
     poisson_radius: f32,
+    avoidance_bias: ?sampling.AvoidanceBiasConfig,
     pointcloud_name: []const u8,
 ) !void {
     const sd = sms.surface_meshes_data.getPtr(sm).?;
     try sd.init(pointcloud_name);
 
     const t = std.Io.Timestamp.now(sms.app_ctx.io, .real);
-    try sampling.poissonDiskSamplePointsOnSurface(
-        sms.app_ctx.allocator,
-        sms.app_ctx.rng.random(),
-        sm,
-        sm_bvh,
-        vertex_position,
-        face_normal,
-        sd.samples,
-        &sd.sample_position,
-        &sd.sample_surface_point,
-        poisson_radius,
-    );
+    if (avoidance_bias) |bias_config| {
+        try sampling.biasedPoissonDiskSamplePointsOnSurface(
+            sms.app_ctx.allocator,
+            sms.app_ctx.rng.random(),
+            sm,
+            sm_bvh,
+            vertex_position,
+            face_normal,
+            sd.samples,
+            &sd.sample_position,
+            &sd.sample_surface_point,
+            poisson_radius,
+            bias_config,
+        );
+    } else {
+        try sampling.poissonDiskSamplePointsOnSurface(
+            sms.app_ctx.allocator,
+            sms.app_ctx.rng.random(),
+            sm,
+            sm_bvh,
+            vertex_position,
+            face_normal,
+            sd.samples,
+            &sd.sample_position,
+            &sd.sample_surface_point,
+            poisson_radius,
+        );
+    }
     const elapsed: f64 = @floatFromInt(std.Io.Timestamp.untilNow(t, sms.app_ctx.io, .real).nanoseconds);
     zgp_log.info("Poisson disk sampling computed in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
 
@@ -239,6 +256,11 @@ pub fn rightPanel(m: *Module) void {
     const UiData = struct {
         var nb_points: usize = 1000;
         var poisson_radius: f32 = 0.02;
+        var avoidance_transform: sampling.AvoidanceTransform = .identity;
+        var num_buckets: c_int = 6;
+        var max_valid_candidates: c_int = 5;
+        var use_hard_reject: bool = false;
+        var hard_reject_threshold: f32 = 0.8;
         var pointcloud_name_buf: [32]u8 = @splat(0);
         var selected_surface_mesh_cell_type: SurfaceMesh.CellType = .vertex;
         var selected_data_type: DataTypesTag = .Vec3f;
@@ -307,6 +329,46 @@ pub fn rightPanel(m: *Module) void {
         c.ImGui_PushID("Minimum distance");
         _ = c.ImGui_InputFloat("", @ptrCast(&UiData.poisson_radius));
         c.ImGui_PopID();
+        c.ImGui_Text("Avoidance data (optional):");
+        c.ImGui_PushID("Avoidance data");
+        switch (imgui_utils.surfaceMeshCellDataComboBox(sm, .vertex, f32, sd.avoidance_data)) {
+            .unchanged => {},
+            .cleared => sd.avoidance_data = null,
+            .changed => |data| sd.avoidance_data = data,
+        }
+        c.ImGui_PopID();
+        if (sd.avoidance_data != null) {
+            c.ImGui_Text("Transform:");
+            c.ImGui_PushID("AvoidanceTransform");
+            if (c.ImGui_BeginCombo("", @tagName(UiData.avoidance_transform), 0)) {
+                defer c.ImGui_EndCombo();
+                const transform_enum = @typeInfo(sampling.AvoidanceTransform).@"enum";
+                inline for (transform_enum.field_names, transform_enum.field_values) |field_name, field_value| {
+                    const is_selected = @intFromEnum(UiData.avoidance_transform) == field_value;
+                    if (c.ImGui_SelectableEx(field_name, is_selected, 0, c.ImVec2{ .x = 0, .y = 0 })) {
+                        UiData.avoidance_transform = @enumFromInt(field_value);
+                    }
+                    if (is_selected) {
+                        c.ImGui_SetItemDefaultFocus();
+                    }
+                }
+            }
+            c.ImGui_PopID();
+            c.ImGui_Text("Buckets");
+            c.ImGui_PushID("SamplingBiasBuckets");
+            _ = c.ImGui_SliderIntEx("", &UiData.num_buckets, 1, 16, "%d", c.ImGuiSliderFlags_AlwaysClamp);
+            c.ImGui_PopID();
+            c.ImGui_Text("Max valid candidates");
+            c.ImGui_PushID("SamplingBiasMaxValidCandidates");
+            _ = c.ImGui_SliderIntEx("", &UiData.max_valid_candidates, 1, 20, "%d", c.ImGuiSliderFlags_AlwaysClamp);
+            c.ImGui_PopID();
+            _ = c.ImGui_Checkbox("Hard reject threshold", &UiData.use_hard_reject);
+            if (UiData.use_hard_reject) {
+                c.ImGui_PushID("SamplingBiasHardRejectThreshold");
+                _ = c.ImGui_SliderFloatEx("", &UiData.hard_reject_threshold, 0.0, 1.0, "%.2f", c.ImGuiSliderFlags_AlwaysClamp);
+                c.ImGui_PopID();
+            }
+        }
         const disabled =
             !info.bvh.initialized or
             info.std_datas.vertex_position == null or
@@ -316,12 +378,21 @@ pub fn rightPanel(m: *Module) void {
             c.ImGui_BeginDisabled(true);
         }
         if (c.ImGui_ButtonEx("Poisson disk sampling", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
+            const avoidance_bias: ?sampling.AvoidanceBiasConfig = if (sd.avoidance_data) |avoidance| .{
+                .avoidance = avoidance,
+                .transform = UiData.avoidance_transform,
+                .vertex_area = info.std_datas.vertex_area,
+                .num_buckets = @intCast(@max(UiData.num_buckets, 1)),
+                .max_valid_candidates = @intCast(@max(UiData.max_valid_candidates, 1)),
+                .hard_reject_threshold = if (UiData.use_hard_reject) UiData.hard_reject_threshold else null,
+            } else null;
             sms.poissonDiskSampling(
                 sm,
                 &info.bvh,
                 info.std_datas.vertex_position.?,
                 info.std_datas.face_normal.?,
                 UiData.poisson_radius,
+                avoidance_bias,
                 pointcloud_name,
             ) catch |err| {
                 std.debug.print("Error during Poisson disk sampling: {}\n", .{err});

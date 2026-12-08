@@ -179,7 +179,6 @@ pub fn multiSourceDijkstraDistancesAndSources(
 /// Context for computing geodesic distances on a SurfaceMesh using the heat method.
 pub const HeatMethodContext = struct {
     allocator: std.mem.Allocator,
-    io: std.Io,
 
     surface_mesh: *SurfaceMesh,
     halfedge_cotan_weight: SurfaceMesh.HalfedgeData(f32),
@@ -204,7 +203,6 @@ pub const HeatMethodContext = struct {
 
     pub fn init(
         allocator: std.mem.Allocator,
-        io: std.Io,
         sm: *SurfaceMesh,
         halfedge_cotan_weight: SurfaceMesh.HalfedgeData(f32),
         vertex_position: SurfaceMesh.VertexData(Vec3f),
@@ -268,7 +266,7 @@ pub const HeatMethodContext = struct {
         const mean_edge_length = edge_length.data.meanValue();
         const t = mean_edge_length * mean_edge_length * diffusion_time;
 
-        // compute H = A - t * Lc
+        // compute H = A - t · Lc
         var H: SparseMatrix = .init(@intCast(nb_vertices), @intCast(nb_vertices));
         defer H.deinit();
         Lc.mulScalar(@floatCast(-t), H);
@@ -287,7 +285,6 @@ pub const HeatMethodContext = struct {
 
         return .{
             .allocator = allocator,
-            .io = io,
             .surface_mesh = sm,
             .halfedge_cotan_weight = halfedge_cotan_weight,
             .vertex_position = vertex_position,
@@ -335,7 +332,7 @@ pub const HeatMethodContext = struct {
             hm_ctx.heat_0.items[idx] = 1.0; // set source vertices heat to 1.0
         }
 
-        // solve H * heat_t = heat_0 (heat diffusion)
+        // solve H · heat_t = heat_0 (heat diffusion)
         hm_ctx.factorized_H.solve(hm_ctx.heat_0.items, hm_ctx.heat_t.items);
 
         // store heat_t in a vertex data
@@ -347,7 +344,6 @@ pub const HeatMethodContext = struct {
 
         // compute the gradient of heat_t on each face
         try gradient.computeVertexScalarFieldFaceGradients(
-            hm_ctx.io,
             hm_ctx.surface_mesh,
             hm_ctx.vertex_position,
             hm_ctx.face_area,
@@ -368,7 +364,6 @@ pub const HeatMethodContext = struct {
 
         // compute the divergence of the face gradients at each vertex
         try gradient.computeFaceVectorFieldVertexDivergences(
-            hm_ctx.io,
             hm_ctx.surface_mesh,
             hm_ctx.halfedge_cotan_weight,
             hm_ctx.vertex_position,
@@ -384,7 +379,7 @@ pub const HeatMethodContext = struct {
             hm_ctx.div.items[idx] = @floatCast(hm_ctx.vertex_heat_grad_div.value(v));
         }
 
-        // solve L * dist = div (Poisson equation)
+        // solve L · dist = div (Poisson equation)
         hm_ctx.factorized_L.solve(hm_ctx.div.items, hm_ctx.dist.items);
 
         // shift distance values s.t. min distance is 0.0 and store them in vertex_distance

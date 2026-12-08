@@ -25,6 +25,8 @@ pub const SurfaceMeshCurvatureDatas = struct {
     vertex_Kmin: ?SurfaceMesh.VertexData(Vec3f) = null,
     vertex_kmax: ?SurfaceMesh.VertexData(f32) = null,
     vertex_Kmax: ?SurfaceMesh.VertexData(Vec3f) = null,
+    vertex_kgaussian: ?SurfaceMesh.VertexData(f32) = null,
+    vertex_kmean: ?SurfaceMesh.VertexData(f32) = null,
 };
 
 /// Compute and return the principal curvatures magnitudes and directions of the given vertex.
@@ -37,6 +39,7 @@ pub fn vertexCurvature(
     edge_dihedral_angle: SurfaceMesh.EdgeData(f32),
     edge_length: SurfaceMesh.EdgeData(f32),
     face_area: SurfaceMesh.FaceData(f32),
+    neighborhood_radius: f32,
     sel_ctx: *selection.WithinSphereSelectionContext,
 ) !VertexCurvatureValues {
     const p = vertex_position.value(vertex);
@@ -45,7 +48,7 @@ pub fn vertexCurvature(
     var area: f32 = 0.0;
 
     // collect the cells in a sphere of the given radius around the vertex
-    try sel_ctx.cellsWithinSphereAroundVertex(vertex);
+    try sel_ctx.cellsWithinSphereAroundVertex(vertex, neighborhood_radius);
     // accumulate edge contributions to the curvature tensor
     for (sel_ctx.edge_buffer.items) |e| {
         const d = sm.dart(e);
@@ -71,7 +74,7 @@ pub fn vertexCurvature(
         const p2 = vertex_position.value(sm.vertex(sm.phi1(d)));
         const p3 = vertex_position.value(sm.vertex(sm.phi_1(d)));
         const ev = vec.sub(p2, p1);
-        _, const tp1p2 = geometry_utils.intersectionSphereSegment(p, sel_ctx.radius, p1, p2) orelse continue;
+        _, const tp1p2 = geometry_utils.intersectionSphereSegment(p, neighborhood_radius, p1, p2) orelse continue;
         // we know that p1 is inside the sphere and p2 is outside, so tp1p2 is the coordinate of the intersection point
         assert(tp1p2 >= 0.0 and tp1p2 <= 1.0);
         const e = sm.edge(d);
@@ -85,12 +88,12 @@ pub fn vertexCurvature(
         if (!sm.isBoundaryDart(d)) {
             const farea = face_area.value(sm.face(d));
             // we know that p1 is inside the sphere and p2 is outside
-            if (geometry_utils.pointInSphere(p3, p, sel_ctx.radius)) { // p3 is inside the sphere
-                _, const tp3p2 = geometry_utils.intersectionSphereSegment(p, sel_ctx.radius, p3, p2) orelse continue;
+            if (geometry_utils.pointInSphere(p3, p, neighborhood_radius)) { // p3 is inside the sphere
+                _, const tp3p2 = geometry_utils.intersectionSphereSegment(p, neighborhood_radius, p3, p2) orelse continue;
                 assert(tp3p2 >= 0.0 and tp3p2 <= 1.0);
                 area += (tp1p2 + tp3p2 - tp1p2 * tp3p2) * farea;
             } else { // p3 is outside the sphere
-                _, const tp1p3 = geometry_utils.intersectionSphereSegment(p, sel_ctx.radius, p1, p3) orelse continue;
+                _, const tp1p3 = geometry_utils.intersectionSphereSegment(p, neighborhood_radius, p1, p3) orelse continue;
                 assert(tp1p3 >= 0.0 and tp1p3 <= 1.0);
                 area += (tp1p2 * tp1p3) * farea;
             }
@@ -133,7 +136,6 @@ pub fn vertexCurvature(
 /// Compute the principal curvatures magnitudes and directions of all vertices of the given SurfaceMesh
 /// and store the results in the given datas (which are supposed to be not null).
 pub fn computeVertexCurvatures(
-    io: std.Io,
     sm: *SurfaceMesh,
     vertex_position: SurfaceMesh.VertexData(Vec3f),
     vertex_normal: SurfaceMesh.VertexData(Vec3f),
@@ -155,7 +157,7 @@ pub fn computeVertexCurvatures(
 
         pub fn run(t: *const @This(), sel_ctx: *selection.WithinSphereSelectionContext, vertex: SurfaceMesh.Vertex) void {
             if (!sel_ctx.initialized) {
-                sel_ctx.init(t.surface_mesh, t.vertex_position, t.neighborhood_radius) catch |err| {
+                sel_ctx.init(t.surface_mesh, t.vertex_position) catch |err| {
                     zgp_log.err("Failed to initialize selection context for vertex curvature computation: {}", .{err});
                     return;
                 };
@@ -168,18 +170,21 @@ pub fn computeVertexCurvatures(
                 t.edge_dihedral_angle,
                 t.edge_length,
                 t.face_area,
+                t.neighborhood_radius,
                 sel_ctx,
             ) catch VertexCurvatureValues{ .kmin = 0.0, .Kmin = vec.zero(Vec3f), .kmax = 0.0, .Kmax = vec.zero(Vec3f) };
             t.vertex_curvature.vertex_kmin.?.valuePtr(vertex).* = curvature_values.kmin;
             t.vertex_curvature.vertex_Kmin.?.valuePtr(vertex).* = curvature_values.Kmin;
             t.vertex_curvature.vertex_kmax.?.valuePtr(vertex).* = curvature_values.kmax;
             t.vertex_curvature.vertex_Kmax.?.valuePtr(vertex).* = curvature_values.Kmax;
+            t.vertex_curvature.vertex_kgaussian.?.valuePtr(vertex).* = curvature_values.kmin * curvature_values.kmax;
+            t.vertex_curvature.vertex_kmean.?.valuePtr(vertex).* = (curvature_values.kmin + curvature_values.kmax) / 2.0;
         }
     };
 
     var pctr: SurfaceMesh.ParallelVertexTaskRunnerWithContext(selection.WithinSphereSelectionContext) = try .init(sm);
     defer pctr.deinit();
-    try pctr.run(io, Task{
+    try pctr.run(Task{
         .surface_mesh = sm,
         .vertex_position = vertex_position,
         .vertex_normal = vertex_normal,
@@ -216,7 +221,6 @@ pub fn vertexGaussianCurvature(
 /// Compute the Gaussian curvatures of all vertices of the given SurfaceMesh
 /// and store the results in the given vertex_gaussian_curvature data.
 pub fn computeVertexGaussianCurvatures(
-    io: std.Io,
     sm: *SurfaceMesh,
     corner_angle: SurfaceMesh.CornerData(f32),
     vertex_gaussian_curvature: *SurfaceMesh.VertexData(f32),
@@ -235,9 +239,8 @@ pub fn computeVertexGaussianCurvatures(
         }
     };
 
-    var pctr: SurfaceMesh.ParallelVertexTaskRunner = try .init(sm);
-    defer pctr.deinit();
-    try pctr.run(io, Task{
+    const pctr: SurfaceMesh.ParallelVertexTaskRunner = try .init(sm);
+    try pctr.run(Task{
         .surface_mesh = sm,
         .corner_angle = corner_angle,
         .vertex_gaussian_curvature = vertex_gaussian_curvature,
