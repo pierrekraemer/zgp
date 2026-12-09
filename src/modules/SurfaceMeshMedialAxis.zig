@@ -217,7 +217,7 @@ pub fn rightPanel(m: *Module) void {
             } else {
                 imgui_utils.tooltip(
                     \\ Requires:
-                    \\ - bvh
+                    \\ - BVH
                     \\ Following data should be available:
                     \\ - std vertex_position
                     \\ - std vertex_normal

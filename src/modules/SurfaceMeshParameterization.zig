@@ -1018,7 +1018,7 @@ pub fn rightPanel(m: *Module) void {
         if (disabled) {
             imgui_utils.tooltip(
                 \\ Requires:
-                \\ - a BVH
+                \\ - BVH
                 \\ Following data should be available:
                 \\ - std vertex_position
                 \\ - std face_normal

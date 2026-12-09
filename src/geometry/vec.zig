@@ -27,7 +27,7 @@ pub fn dim(comptime V: type) comptime_int {
 pub fn ScalarTypeOf(comptime V: type) type {
     const vec_info = @typeInfo(V);
     if (vec_info != .array) {
-        @compileError("Scalar only supports array types");
+        @compileError("ScalarTypeOf only supports array types");
     }
     return vec_info.array.child;
 }
@@ -48,14 +48,14 @@ pub fn cast(comptime SDest: type, v: anytype) Vec(dim(@TypeOf(v)), SDest) {
             .float => switch (@typeInfo(SSrc)) {
                 .float => @floatCast(v[i]),
                 .int => @floatFromInt(v[i]),
-                else => @compileError("only supports array of float/int types"),
+                else => @compileError("cast only supports array of float/int types"),
             },
             .int => switch (@typeInfo(SSrc)) {
                 .float => @intFromFloat(v[i]),
                 .int => @intCast(v[i]),
-                else => @compileError("only supports array of float/int types"),
+                else => @compileError("cast only supports array of float/int types"),
             },
-            else => @compileError("only supports array of float/int types"),
+            else => @compileError("cast only supports array of float/int types"),
         };
     }
     return result;
@@ -96,7 +96,7 @@ pub fn random(comptime V: type, r: std.Random) V {
         result[i] = switch (@typeInfo(S)) {
             .float => r.float(S),
             .int => r.int(S),
-            else => @compileError("only supports array of float/int types"),
+            else => @compileError("random only supports array of float/int types"),
         };
     }
     return result;
@@ -256,6 +256,19 @@ pub fn normalized(v: anytype) @TypeOf(v) {
     const n = norm(v);
     if (n == 0) return zero(@TypeOf(v));
     return mulScalar(v, 1 / n);
+}
+
+// Return true if all components of the given float vec are finite
+pub fn isFinite(v: anytype) bool {
+    const V = @TypeOf(v);
+    const S = ScalarTypeOf(V);
+    if (@typeInfo(S) != .float) {
+        @compileError("isFinite only supports float types");
+    }
+    for (0..dim(V)) |i| {
+        if (!std.math.isFinite(v[i])) return false;
+    }
+    return true;
 }
 
 // Return the determinant of two given 2D vecs

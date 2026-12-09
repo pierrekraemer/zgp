@@ -327,6 +327,8 @@ pub fn rightClickMenu(m: *Module) void {
             }
             if (disabled) {
                 imgui_utils.tooltip(
+                    \\ Requires:
+                    \\ - BVH
                     \\ Following data should be available:
                     \\ - std vertex_position
                     \\ - std corner_angle

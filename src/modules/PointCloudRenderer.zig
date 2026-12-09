@@ -200,7 +200,7 @@ pub fn pointCloudDataUpdated(
     if (p.draw_points_color.point_scalar_data != null and
         p.draw_points_color.point_scalar_data.?.gen() == data_gen)
     {
-        const min, const max = p.draw_points_color.point_scalar_data.?.data.minMaxValues(CompareScalarContext{}, compareScalar);
+        const min, const max = p.draw_points_color.point_scalar_data.?.data.finiteMinMaxValues(CompareScalarContext{}, compareScalar) orelse .{ std.math.floatMax(f32), -std.math.floatMax(f32) };
         p.point_sphere_scalar_per_vertex_shader_parameters.min_value = min;
         p.point_sphere_scalar_per_vertex_shader_parameters.max_value = max;
         p.point_sphere_scalar_radius_per_vertex_shader_parameters.min_value = min;
@@ -220,7 +220,7 @@ fn setPointCloudDrawPointsColorData(
             var min: f32 = std.math.floatMax(f32);
             var max: f32 = -std.math.floatMax(f32);
             if (data) |d| {
-                min, max = d.data.minMaxValues(CompareScalarContext{}, compareScalar);
+                min, max = d.data.finiteMinMaxValues(CompareScalarContext{}, compareScalar) orelse .{ min, max };
             }
             p.draw_points_color.point_scalar_data = data;
             if (p.draw_points_color.point_scalar_data) |scalar| {
@@ -268,69 +268,73 @@ pub fn draw(
         const pc = entry.value_ptr.*;
         const info = pcr.app_ctx.point_cloud_store.pointCloudInfo(pc);
         const p = pcr.parameters.getPtr(pc).?;
-        if (p.draw_points) {
-            const pos = info.std_datas.position orelse continue;
-            pcr.app_ctx.point_cloud_store.syncDataVBO(Vec3f, pos);
-            if (p.draw_points_radius.defined_on == .point) {
-                if (info.std_datas.radius) |radius| {
-                    pcr.app_ctx.point_cloud_store.syncDataVBO(f32, radius);
-                }
+        if (!p.draw_points) continue;
+        const pos = info.std_datas.position orelse continue;
+        pcr.app_ctx.point_cloud_store.syncDataVBO(Vec3f, pos);
+        if (p.draw_points_radius.defined_on == .point) {
+            const radius = info.std_datas.radius orelse continue;
+            pcr.app_ctx.point_cloud_store.syncDataVBO(f32, radius);
+        }
+        if (p.draw_points_color.defined_on == .point) {
+            switch (p.draw_points_color.type) {
+                .scalar => {
+                    const scalar = p.draw_points_color.point_scalar_data orelse continue;
+                    pcr.app_ctx.point_cloud_store.syncDataVBO(f32, scalar);
+                },
+                .rgb => {
+                    const rgb = p.draw_points_color.point_rgb_data orelse continue;
+                    pcr.app_ctx.point_cloud_store.syncDataVBO(Vec3f, rgb);
+                },
             }
-            if (p.draw_points_color.defined_on == .point) {
+        }
+        const points_ibo = pcr.app_ctx.point_cloud_store.primitiveIBO(pc, .points);
+        switch (p.draw_points_color.defined_on) {
+            .global => {
+                switch (p.draw_points_radius.defined_on) {
+                    .global => {
+                        p.point_sphere_shader_parameters.model_view_matrix = @bitCast(view_matrix);
+                        p.point_sphere_shader_parameters.projection_matrix = @bitCast(projection_matrix);
+                        p.point_sphere_shader_parameters.draw(points_ibo);
+                    },
+                    .point => {
+                        p.point_sphere_radius_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
+                        p.point_sphere_radius_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
+                        p.point_sphere_radius_per_vertex_shader_parameters.draw(points_ibo);
+                    },
+                }
+            },
+            .point => {
                 switch (p.draw_points_color.type) {
-                    .scalar => if (p.draw_points_color.point_scalar_data) |scalar| pcr.app_ctx.point_cloud_store.syncDataVBO(f32, scalar),
-                    .rgb => if (p.draw_points_color.point_rgb_data) |rgb| pcr.app_ctx.point_cloud_store.syncDataVBO(Vec3f, rgb),
+                    .scalar => {
+                        switch (p.draw_points_radius.defined_on) {
+                            .global => {
+                                p.point_sphere_scalar_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
+                                p.point_sphere_scalar_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
+                                p.point_sphere_scalar_per_vertex_shader_parameters.draw(points_ibo);
+                            },
+                            .point => {
+                                p.point_sphere_scalar_radius_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
+                                p.point_sphere_scalar_radius_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
+                                p.point_sphere_scalar_radius_per_vertex_shader_parameters.draw(points_ibo);
+                            },
+                        }
+                    },
+                    .rgb => {
+                        switch (p.draw_points_radius.defined_on) {
+                            .global => {
+                                p.point_sphere_rgb_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
+                                p.point_sphere_rgb_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
+                                p.point_sphere_rgb_per_vertex_shader_parameters.draw(points_ibo);
+                            },
+                            .point => {
+                                p.point_sphere_rgb_radius_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
+                                p.point_sphere_rgb_radius_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
+                                p.point_sphere_rgb_radius_per_vertex_shader_parameters.draw(points_ibo);
+                            },
+                        }
+                    },
                 }
-            }
-            const points_ibo = pcr.app_ctx.point_cloud_store.primitiveIBO(pc, .points);
-            switch (p.draw_points_color.defined_on) {
-                .global => {
-                    switch (p.draw_points_radius.defined_on) {
-                        .global => {
-                            p.point_sphere_shader_parameters.model_view_matrix = @bitCast(view_matrix);
-                            p.point_sphere_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                            p.point_sphere_shader_parameters.draw(points_ibo);
-                        },
-                        .point => {
-                            p.point_sphere_radius_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
-                            p.point_sphere_radius_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                            p.point_sphere_radius_per_vertex_shader_parameters.draw(points_ibo);
-                        },
-                    }
-                },
-                .point => {
-                    switch (p.draw_points_color.type) {
-                        .scalar => {
-                            switch (p.draw_points_radius.defined_on) {
-                                .global => {
-                                    p.point_sphere_scalar_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
-                                    p.point_sphere_scalar_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                                    p.point_sphere_scalar_per_vertex_shader_parameters.draw(points_ibo);
-                                },
-                                .point => {
-                                    p.point_sphere_scalar_radius_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
-                                    p.point_sphere_scalar_radius_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                                    p.point_sphere_scalar_radius_per_vertex_shader_parameters.draw(points_ibo);
-                                },
-                            }
-                        },
-                        .rgb => {
-                            switch (p.draw_points_radius.defined_on) {
-                                .global => {
-                                    p.point_sphere_rgb_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
-                                    p.point_sphere_rgb_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                                    p.point_sphere_rgb_per_vertex_shader_parameters.draw(points_ibo);
-                                },
-                                .point => {
-                                    p.point_sphere_rgb_radius_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
-                                    p.point_sphere_rgb_radius_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-                                    p.point_sphere_rgb_radius_per_vertex_shader_parameters.draw(points_ibo);
-                                },
-                            }
-                        },
-                    }
-                },
-            }
+            },
         }
     }
 }
@@ -421,10 +425,18 @@ pub fn rightPanel(m: *Module) void {
                 }
                 c.ImGui_PushID("DrawPointsColorPointData");
                 switch (p.draw_points_color.type) {
-                    .scalar => switch (imgui_utils.pointCloudDataComboBox(pc, f32, p.draw_points_color.point_scalar_data)) {
-                        .unchanged => {},
-                        .cleared => pcr.setPointCloudDrawPointsColorData(pc, f32, null),
-                        .changed => |data| pcr.setPointCloudDrawPointsColorData(pc, f32, data),
+                    .scalar => {
+                        switch (imgui_utils.pointCloudDataComboBox(pc, f32, p.draw_points_color.point_scalar_data)) {
+                            .unchanged => {},
+                            .cleared => pcr.setPointCloudDrawPointsColorData(pc, f32, null),
+                            .changed => |data| pcr.setPointCloudDrawPointsColorData(pc, f32, data),
+                        }
+                        if (p.draw_points_color.point_scalar_data != null) {
+                            imgui_utils.scalarRangeText(
+                                p.point_sphere_scalar_per_vertex_shader_parameters.min_value,
+                                p.point_sphere_scalar_per_vertex_shader_parameters.max_value,
+                            );
+                        }
                     },
                     .rgb => switch (imgui_utils.pointCloudDataComboBox(pc, Vec3f, p.draw_points_color.point_rgb_data)) {
                         .unchanged => {},

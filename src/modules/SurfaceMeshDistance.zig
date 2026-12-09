@@ -272,7 +272,7 @@ pub fn rightClickMenu(m: *Module) void {
                 if (disabled) {
                     imgui_utils.tooltip(
                         \\ Requires:
-                        \\ - at least 1 vertex in the selected vertex set.
+                        \\ - at least 1 vertex in the selected vertex set
                         \\ Following data should be available:
                         \\ - selected vertex distance data
                     );

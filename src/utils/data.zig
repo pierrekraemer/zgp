@@ -243,6 +243,54 @@ pub fn Data(comptime T: type) type {
             }
             return .{ min, max };
         }
+        pub fn finiteMinMaxValues(
+            self: *const Self,
+            context: anytype,
+            comptime compareFn: fn (ctx: @TypeOf(context), a: T, b: T) std.math.Order,
+        ) ?struct { T, T } {
+            const t_info = @typeInfo(T);
+            switch (t_info) {
+                .float, .int => {},
+                .array => {
+                    const s_info = @typeInfo(vec.ScalarTypeOf(T));
+                    if (s_info != .float and s_info != .int) {
+                        @compileError("finiteMinMaxValues only supports float, int, or array of float/int types");
+                    }
+                },
+                else => @compileError("finiteMinMaxValues only supports float, int, or array of float/int types"),
+            }
+            var min: T = undefined;
+            var max: T = undefined;
+            var found = false;
+            var it = self.constIterator();
+            while (it.next()) |element| {
+                const v = element.value_ptr.*;
+                const is_finite = switch (t_info) {
+                    .float => std.math.isFinite(v),
+                    .int => true,
+                    .array => switch (@typeInfo(vec.ScalarTypeOf(T))) {
+                        .float => vec.isFinite(v),
+                        .int => true,
+                        else => unreachable,
+                    },
+                    else => unreachable,
+                };
+                if (!is_finite) continue;
+                if (!found) {
+                    min = v;
+                    max = v;
+                    found = true;
+                } else {
+                    if (compareFn(context, v, min) == .lt) {
+                        min = v;
+                    }
+                    if (compareFn(context, v, max) == .gt) {
+                        max = v;
+                    }
+                }
+            }
+            return if (found) .{ min, max } else null;
+        }
         pub fn meanValue(self: *const Self) T {
             const t_info = @typeInfo(T);
             var sum: T = switch (t_info) {

@@ -218,23 +218,23 @@ pub fn incidenceGraphDataUpdated(
             if (p.draw_vertices_color.vertex_scalar_data != null and
                 p.draw_vertices_color.vertex_scalar_data.?.gen() == data_gen)
             {
-                const min, const max = p.draw_vertices_color.vertex_scalar_data.?.data.minMaxValues(CompareScalarContext{}, compareScalar);
+                const min, const max = p.draw_vertices_color.vertex_scalar_data.?.data.finiteMinMaxValues(CompareScalarContext{}, compareScalar) orelse .{ std.math.floatMax(f32), -std.math.floatMax(f32) };
                 p.point_sphere_scalar_per_vertex_shader_parameters.min_value = min;
                 p.point_sphere_scalar_per_vertex_shader_parameters.max_value = max;
             }
             if (p.draw_faces_color.vertex_scalar_data != null and
                 p.draw_faces_color.vertex_scalar_data.?.gen() == data_gen)
             {
-                const min, const max = p.draw_faces_color.vertex_scalar_data.?.data.minMaxValues(CompareScalarContext{}, compareScalar);
+                const min, const max = p.draw_faces_color.vertex_scalar_data.?.data.finiteMinMaxValues(CompareScalarContext{}, compareScalar) orelse .{ std.math.floatMax(f32), -std.math.floatMax(f32) };
                 p.tri_flat_scalar_per_vertex_shader_parameters.min_value = min;
                 p.tri_flat_scalar_per_vertex_shader_parameters.max_value = max;
             }
         },
         .face => {
-            if (p.draw_vertices_color.face_scalar_data != null and
-                p.draw_vertices_color.face_scalar_data.?.gen() == data_gen)
+            if (p.draw_faces_color.face_scalar_data != null and
+                p.draw_faces_color.face_scalar_data.?.gen() == data_gen)
             {
-                const min, const max = p.draw_vertices_color.face_scalar_data.?.data.minMaxValues(CompareScalarContext{}, compareScalar);
+                const min, const max = p.draw_faces_color.face_scalar_data.?.data.finiteMinMaxValues(CompareScalarContext{}, compareScalar) orelse .{ std.math.floatMax(f32), -std.math.floatMax(f32) };
                 p.tri_flat_scalar_per_face_shader_parameters.min_value = min;
                 p.tri_flat_scalar_per_face_shader_parameters.max_value = max;
             }
@@ -256,7 +256,7 @@ fn setIncidenceGraphDrawVerticesColorData(
             var min: f32 = std.math.floatMax(f32);
             var max: f32 = -std.math.floatMax(f32);
             if (data) |d| {
-                min, max = d.data.minMaxValues(CompareScalarContext{}, compareScalar);
+                min, max = d.data.finiteMinMaxValues(CompareScalarContext{}, compareScalar) orelse .{ min, max };
             }
             switch (cell_type) {
                 .vertex => {
@@ -308,7 +308,7 @@ fn setIncidenceGraphDrawFacesColorData(
             var min: f32 = std.math.floatMax(f32);
             var max: f32 = -std.math.floatMax(f32);
             if (data) |d| {
-                min, max = d.data.minMaxValues(CompareScalarContext{}, compareScalar);
+                min, max = d.data.finiteMinMaxValues(CompareScalarContext{}, compareScalar) orelse .{ min, max };
             }
             switch (cell_type) {
                 .vertex => {
@@ -379,9 +379,33 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
         if (!(p.draw_faces or p.draw_edges or p.draw_vertices)) continue;
         const vertex_position = info.std_datas.vertex_position orelse continue;
         igr.app_ctx.incidence_graph_store.syncDataVBO(.vertex, Vec3f, vertex_position);
-        if (p.draw_faces) {
+        if (p.draw_faces) faces: {
+            switch (p.draw_faces_color.defined_on) {
+                .global => {},
+                .vertex => switch (p.draw_faces_color.type) {
+                    .scalar => {
+                        const s = p.draw_faces_color.vertex_scalar_data orelse break :faces;
+                        igr.app_ctx.incidence_graph_store.syncDataVBO(.vertex, f32, s);
+                    },
+                    .rgb => {
+                        const rgb = p.draw_faces_color.vertex_rgb_data orelse break :faces;
+                        igr.app_ctx.incidence_graph_store.syncDataVBO(.vertex, Vec3f, rgb);
+                    },
+                },
+                .face => switch (p.draw_faces_color.type) {
+                    .scalar => {
+                        const s = p.draw_faces_color.face_scalar_data orelse break :faces;
+                        igr.app_ctx.incidence_graph_store.syncDataVBO(.face, f32, s);
+                    },
+                    .rgb => {
+                        const rgb = p.draw_faces_color.face_rgb_data orelse break :faces;
+                        igr.app_ctx.incidence_graph_store.syncDataVBO(.face, Vec3f, rgb);
+                    },
+                },
+            }
             const triangles_ibo = igr.app_ctx.incidence_graph_store.primitiveIBO(ig, .triangles);
             gl.Enable(gl.POLYGON_OFFSET_FILL);
+            defer gl.Disable(gl.POLYGON_OFFSET_FILL);
             gl.PolygonOffset(1.0, 1.0);
             switch (p.draw_faces_color.defined_on) {
                 .global => {
@@ -392,13 +416,11 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                 .vertex => {
                     switch (p.draw_faces_color.type) {
                         .scalar => {
-                            if (p.draw_faces_color.vertex_scalar_data) |s| igr.app_ctx.incidence_graph_store.syncDataVBO(.vertex, f32, s);
                             p.tri_flat_scalar_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_scalar_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.tri_flat_scalar_per_vertex_shader_parameters.draw(triangles_ibo);
                         },
                         .rgb => {
-                            if (p.draw_faces_color.vertex_rgb_data) |rgb| igr.app_ctx.incidence_graph_store.syncDataVBO(.vertex, Vec3f, rgb);
                             p.tri_flat_rgb_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_rgb_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.tri_flat_rgb_per_vertex_shader_parameters.draw(triangles_ibo);
@@ -408,13 +430,11 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                 .face => {
                     switch (p.draw_faces_color.type) {
                         .scalar => {
-                            if (p.draw_faces_color.face_scalar_data) |s| igr.app_ctx.incidence_graph_store.syncDataVBO(.face, f32, s);
                             p.tri_flat_scalar_per_face_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_scalar_per_face_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.tri_flat_scalar_per_face_shader_parameters.draw(triangles_ibo);
                         },
                         .rgb => {
-                            if (p.draw_faces_color.face_rgb_data) |rgb| igr.app_ctx.incidence_graph_store.syncDataVBO(.face, Vec3f, rgb);
                             p.tri_flat_rgb_per_face_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.tri_flat_rgb_per_face_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.tri_flat_rgb_per_face_shader_parameters.draw(triangles_ibo);
@@ -422,7 +442,6 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                     }
                 },
             }
-            gl.Disable(gl.POLYGON_OFFSET_FILL);
         }
         if (p.draw_edges) {
             const lines_ibo = igr.app_ctx.incidence_graph_store.primitiveIBO(ig, .lines);
@@ -443,7 +462,21 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                 p.line_shader_parameters.draw(lines_ibo);
             }
         }
-        if (p.draw_vertices) {
+        if (p.draw_vertices) vertices: {
+            switch (p.draw_vertices_color.defined_on) {
+                .global => {},
+                .vertex => switch (p.draw_vertices_color.type) {
+                    .scalar => {
+                        const s = p.draw_vertices_color.vertex_scalar_data orelse break :vertices;
+                        igr.app_ctx.incidence_graph_store.syncDataVBO(.vertex, f32, s);
+                    },
+                    .rgb => {
+                        const rgb = p.draw_vertices_color.vertex_rgb_data orelse break :vertices;
+                        igr.app_ctx.incidence_graph_store.syncDataVBO(.vertex, Vec3f, rgb);
+                    },
+                },
+                else => unreachable,
+            }
             const points_ibo = igr.app_ctx.incidence_graph_store.primitiveIBO(ig, .points);
             switch (p.draw_vertices_color.defined_on) {
                 .global => {
@@ -454,13 +487,11 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
                 .vertex => {
                     switch (p.draw_vertices_color.type) {
                         .scalar => {
-                            if (p.draw_vertices_color.vertex_scalar_data) |s| igr.app_ctx.incidence_graph_store.syncDataVBO(.vertex, f32, s);
                             p.point_sphere_scalar_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.point_sphere_scalar_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.point_sphere_scalar_per_vertex_shader_parameters.draw(points_ibo);
                         },
                         .rgb => {
-                            if (p.draw_vertices_color.vertex_rgb_data) |rgb| igr.app_ctx.incidence_graph_store.syncDataVBO(.vertex, Vec3f, rgb);
                             p.point_sphere_rgb_per_vertex_shader_parameters.model_view_matrix = @bitCast(view_matrix);
                             p.point_sphere_rgb_per_vertex_shader_parameters.projection_matrix = @bitCast(projection_matrix);
                             p.point_sphere_rgb_per_vertex_shader_parameters.draw(points_ibo);
@@ -538,10 +569,18 @@ pub fn rightPanel(m: *Module) void {
                 }
                 c.ImGui_PushID("DrawVerticesColorVertexData");
                 switch (p.draw_vertices_color.type) {
-                    .scalar => switch (imgui_utils.incidenceGraphCellDataComboBox(ig, .vertex, f32, p.draw_vertices_color.vertex_scalar_data)) {
-                        .unchanged => {},
-                        .cleared => igr.setIncidenceGraphDrawVerticesColorData(ig, .vertex, f32, null),
-                        .changed => |data| igr.setIncidenceGraphDrawVerticesColorData(ig, .vertex, f32, data),
+                    .scalar => {
+                        switch (imgui_utils.incidenceGraphCellDataComboBox(ig, .vertex, f32, p.draw_vertices_color.vertex_scalar_data)) {
+                            .unchanged => {},
+                            .cleared => igr.setIncidenceGraphDrawVerticesColorData(ig, .vertex, f32, null),
+                            .changed => |data| igr.setIncidenceGraphDrawVerticesColorData(ig, .vertex, f32, data),
+                        }
+                        if (p.draw_vertices_color.vertex_scalar_data != null) {
+                            imgui_utils.scalarRangeText(
+                                p.point_sphere_scalar_per_vertex_shader_parameters.min_value,
+                                p.point_sphere_scalar_per_vertex_shader_parameters.max_value,
+                            );
+                        }
                     },
                     .rgb => switch (imgui_utils.incidenceGraphCellDataComboBox(ig, .vertex, Vec3f, p.draw_vertices_color.vertex_rgb_data)) {
                         .unchanged => {},
@@ -636,6 +675,12 @@ pub fn rightPanel(m: *Module) void {
                             .cleared => igr.setIncidenceGraphDrawFacesColorData(ig, .vertex, f32, null),
                             .changed => |data| igr.setIncidenceGraphDrawFacesColorData(ig, .vertex, f32, data),
                         }
+                        if (p.draw_faces_color.vertex_scalar_data != null) {
+                            imgui_utils.scalarRangeText(
+                                p.tri_flat_scalar_per_vertex_shader_parameters.min_value,
+                                p.tri_flat_scalar_per_vertex_shader_parameters.max_value,
+                            );
+                        }
                         if (c.ImGui_Checkbox("Draw isolines", &p.tri_flat_scalar_per_vertex_shader_parameters.draw_isolines)) {
                             igr.app_ctx.view.requestRedraw();
                         }
@@ -670,10 +715,18 @@ pub fn rightPanel(m: *Module) void {
                 }
                 c.ImGui_PushID("DrawFacesColorFaceData");
                 switch (p.draw_faces_color.type) {
-                    .scalar => switch (imgui_utils.incidenceGraphCellDataComboBox(ig, .face, f32, p.draw_faces_color.face_scalar_data)) {
-                        .unchanged => {},
-                        .cleared => igr.setIncidenceGraphDrawFacesColorData(ig, .face, f32, null),
-                        .changed => |data| igr.setIncidenceGraphDrawFacesColorData(ig, .face, f32, data),
+                    .scalar => {
+                        switch (imgui_utils.incidenceGraphCellDataComboBox(ig, .face, f32, p.draw_faces_color.face_scalar_data)) {
+                            .unchanged => {},
+                            .cleared => igr.setIncidenceGraphDrawFacesColorData(ig, .face, f32, null),
+                            .changed => |data| igr.setIncidenceGraphDrawFacesColorData(ig, .face, f32, data),
+                        }
+                        if (p.draw_faces_color.face_scalar_data != null) {
+                            imgui_utils.scalarRangeText(
+                                p.tri_flat_scalar_per_face_shader_parameters.min_value,
+                                p.tri_flat_scalar_per_face_shader_parameters.max_value,
+                            );
+                        }
                     },
                     .rgb => switch (imgui_utils.incidenceGraphCellDataComboBox(ig, .face, Vec3f, p.draw_faces_color.face_rgb_data)) {
                         .unchanged => {},
