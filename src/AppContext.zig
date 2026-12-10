@@ -544,8 +544,13 @@ pub fn sdlEvent(app_ctx: *AppContext, event: *const c.SDL_Event) void {
         else => {},
     }
 
-    // if ImGui wants to capture the mouse, stop event propagation to modules and the view
+    // Let opted-in modules handle their own UI interactions before stopping propagation.
     if (c.ImGui_GetIO().*.WantCaptureMouse or c.ImGui_IsWindowHovered(c.ImGuiHoveredFlags_AnyWindow)) {
+        for (app_ctx.modules.items) |module| {
+            if (module.receiveSdlEventsWhenImGuiCapturesMouse and app_ctx.shouldCallOnModule(module)) {
+                if (module.sdlEvent(event)) return;
+            }
+        }
         return;
     }
 

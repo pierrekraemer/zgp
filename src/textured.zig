@@ -71,7 +71,7 @@ fn prepare(ctx: *AppContext) !void {
     // Make a given mesh and spacing reproduce the same patches on each launch.
     ctx.rng = .init(42);
     const pd = ctx.surface_mesh_parameterization.surfaceMeshParameterizationData(sm);
-    try pd.generateSamples(&info.bvh, positions, info.std_datas.face_normal.?, minimum_distance);
+    try pd.generateSamples(&info.bvh, positions, info.std_datas.face_normal.?, minimum_distance, null);
     if (pd.samples.?.nbPoints() < 3) return error.TooFewSamples;
     pd.connectSamples(info.std_datas.edge_length.?, info.std_datas.corner_angle.?) catch |err| {
         std.log.err("Connect samples failed at distance {d}: {t}", .{ minimum_distance, err });

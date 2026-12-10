@@ -58,6 +58,7 @@ tbo_scaling_uniform: c_int = undefined,
 tbo_rotation_uniform: c_int = undefined,
 tbo_dir_ref_tile_uniform: c_int = undefined,
 tbo_normal_samples_uniform: c_int = undefined,
+tbo_samples_texture_position_uniform: c_int = undefined,
 visu_option_uniform: c_int = undefined,
 visu_sample_uniform: c_int = undefined,
 draw_albedo_focused_patch_uniform: c_int = undefined,
@@ -89,6 +90,7 @@ pub fn reload(pt: *ProceduralTexturing, vertex_shader_source: []u8, fragment_sha
     try pt.program.setShader(.vertex, vertex_shader_source);
     try pt.program.setShader(.fragment, fragment_shader_source);
     try pt.program.linkProgram();
+    try pt.linkAttributes();
 }
 
 pub fn linkAttributes(pt: *ProceduralTexturing) !void {
@@ -116,6 +118,7 @@ pub fn linkAttributes(pt: *ProceduralTexturing) !void {
     pt.visu_sample_uniform = gl.GetUniformLocation(pt.program.index, "u_visu_sample");
     pt.draw_albedo_focused_patch_uniform = gl.GetUniformLocation(pt.program.index, "u_visu_albedo_one_patch");
     pt.tbo_normal_samples_uniform = gl.GetUniformLocation(pt.program.index, "u_normal_samples");
+    pt.tbo_samples_texture_position_uniform = gl.GetUniformLocation(pt.program.index, "u_samples_texture_position");
     pt.normal_interpolated_uniform = gl.GetUniformLocation(pt.program.index, "u_normal_interpolated");
     pt.position_attrib = .{
         .index = @intCast(gl.GetAttribLocation(pt.program.index, "a_position")),
@@ -154,6 +157,7 @@ pub const Parameters = struct {
     tbo_rotation_tile: TextureBuffer,
     tbo_dir_ref_tile: TextureBuffer,
     tbo_normal_samples: TextureBuffer,
+    tbo_samples_texture_position: TextureBuffer,
     vertices_normal_vbo: ?VBO = undefined,
     vertices_position_vbo: ?VBO = undefined,
     face_triangle_uvs: ?VBO = undefined,
@@ -161,6 +165,7 @@ pub const Parameters = struct {
     edge_ref_vbo: VBO = undefined,
     dir_ref_tile_vbo: VBO = undefined,
     normal_samples_vbo: VBO = undefined,
+    samples_texture_position_vbo: ?VBO = null,
     scale_tex_coords: f32 = 1,
     compensate_distorsions: bool = false,
     mixmax_micro_priority: f32 = 0.001,
@@ -184,6 +189,7 @@ pub const Parameters = struct {
             .tbo_rotation_tile = .init(),
             .tbo_dir_ref_tile = .init(),
             .tbo_normal_samples = .init(),
+            .tbo_samples_texture_position = .init(),
         };
     }
 
@@ -197,6 +203,7 @@ pub const Parameters = struct {
         p.tbo_rotation_tile.deinit();
         p.tbo_triangle_uvs.deinit();
         p.tbo_dir_ref_tile.deinit();
+        p.tbo_samples_texture_position.deinit();
         p.textureData.exemplar_texture.deinit();
         p.tbo_corrected_uvs.deinit();
         if (p.textureData.exemplar_texture_normal) |*t| {
@@ -301,6 +308,9 @@ pub const Parameters = struct {
 
         p.tbo_normal_samples.bindBufferToShader(12, p.normal_samples_vbo.index, gl.RGB32F);
         gl.Uniform1i(p.shader.tbo_normal_samples_uniform, 12);
+
+        p.tbo_samples_texture_position.bindBufferToShader(13, p.samples_texture_position_vbo.?.index, gl.RG32F);
+        gl.Uniform1i(p.shader.tbo_samples_texture_position_uniform, 13);
 
         gl.Uniform4fv(p.shader.ambiant_color_uniform, 1, @ptrCast(&p.ambiant_color));
         gl.Uniform3fv(p.shader.light_position_uniform, 1, @ptrCast(&p.light_position));
