@@ -49,6 +49,7 @@ uniform samplerBuffer u_scaling_tile;
 uniform samplerBuffer u_rotation_tile;
 uniform samplerBuffer u_dir_ref_tile;
 uniform samplerBuffer u_normal_samples;
+uniform samplerBuffer u_samples_texture_position;
 
 ////////////////////////////////////// PBR Rendering //////////////////////////////////////
 
@@ -194,12 +195,6 @@ vec2 getTexCoordFromVertexPlane(vec3 P, vec3 A, vec3 N, vec3 v)
   return vec2(dot(AP, TBN[0]), dot(AP, TBN[1]));
 }
 
-vec2 hash12(int n) {
-  float x = fract(sin(float(n) * 12.9898) * 43758.5453);
-  float y = fract(sin(float(n) * 78.233) * 43758.5453);
-  return vec2(x, y);
-}
-
 vec3 getBarycentric(vec3 P, vec3 A, vec3 B, vec3 C)
 {
   vec3 v0 = B - A;
@@ -245,7 +240,20 @@ vec3 idColor(uint id)
   );
 }
 
-///////////////////////////////////////// Data parsing ////////////////////////////////////////
+vec2 hash12(int n)
+{
+  float x = fract(sin(float(n) * 12.9898) * 43758.5453);
+  float y = fract(sin(float(n) * 78.233) * 43758.5453);
+  return vec2(x, y);
+}
+
+vec2 sampleTextureOffset(uint sample_id)
+{
+  vec2 texture_position = texelFetch(u_samples_texture_position, int(sample_id)).rg;
+  return all(equal(texture_position, vec2(-1.0))) ? hash12(int(sample_id)) : texture_position;
+}
+
+// /////////////////////////////////////// Data parsing ////////////////////////////////////////
 struct TriangleUVs
 {
   uint samples[3];
@@ -397,9 +405,9 @@ void main() {
     u[i] = rotation_transform * (uv_sample[i] * fragment_scaling_value);
   }
 
-  r[0] = hash12(int(triangleUVs.samples[0]));
-  r[1] = hash12(int(triangleUVs.samples[1]));
-  r[2] = hash12(int(triangleUVs.samples[2]));
+  r[0] = sampleTextureOffset(triangleUVs.samples[0]);
+  r[1] = sampleTextureOffset(triangleUVs.samples[1]);
+  r[2] = sampleTextureOffset(triangleUVs.samples[2]);
 
   vec2 uv[3];
   uv[0] = u[0] + r[0];

@@ -227,9 +227,13 @@ pub fn fillFromSurfaceMesh(i: *IBO, sm: *SurfaceMesh, comptime cell_type: Surfac
 
 pub fn fillFromSurfaceMeshBoundary(i: *IBO, sm: *SurfaceMesh, allocator: std.mem.Allocator) !void {
     i.primitive = .lines;
-    var indices: std.ArrayList(u32) = try .initCapacity(allocator, 1024);
+    if (sm.nb_boundary_darts == 0) {
+        i.fillFromIndexSlice(&.{}, &.{});
+        return;
+    }
+    var indices: std.ArrayList(u32) = try .initCapacity(allocator, sm.nb_boundary_darts * 2);
     defer indices.deinit(allocator);
-    var cell_indices: std.ArrayList(u32) = try .initCapacity(allocator, 512);
+    var cell_indices: std.ArrayList(u32) = try .initCapacity(allocator, sm.nb_boundary_darts);
     defer cell_indices.deinit(allocator);
     var dm: SurfaceMesh.DartMarker = try .init(sm);
     defer dm.deinit();

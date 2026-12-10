@@ -24,6 +24,7 @@ pub const SupportedModels = struct {
 
 name: []const u8,
 supported_models: SupportedModels = .{},
+receiveSdlEventsWhenImGuiCapturesMouse: bool = false,
 vtable: *const VTable,
 
 const VTable = struct {
