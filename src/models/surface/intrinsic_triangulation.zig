@@ -34,7 +34,7 @@ pub const ITContext = struct {
     // - for face SurfacePoints, the angle is measured CCW from the direction of the face Dart ; the value is in [0, 2π) (locally flat)
     // - for edge SurfacePoints, the angle is measured CCW from the direction of the edge Dart ; the value is in [0, 2π) (locally flat on the 2D layout of the incident faces)
     // - for vertex SurfacePoints, the angle is measured CCW from the direction of the vertex Dart ; the value is in [0, angle_sum_around_vertex)
-    //   For boundary vertices, the vertex Dart is chosen as the CW-most interior dart so that all interior darts span [0, angle_sum_around_vertex).
+    //   SurfaceMesh guarantees that for boundary vertices, dart(v) is the CW-most interior dart so that all interior darts span [0, angle_sum_around_vertex).
 
     extrinsic_surface_mesh: *SurfaceMesh,
     extrinsic_edge_length: SurfaceMesh.EdgeData(f32) = undefined,
@@ -91,15 +91,9 @@ pub const ITContext = struct {
         // initialize extrinsic vertex angle sums
         var int_vertex_it = intrinsic_surface_mesh.vertexIterator();
         while (int_vertex_it.next()) |v| {
-            var v_dart = intrinsic_surface_mesh.dart(v);
-            var b_it = intrinsic_surface_mesh.vertexDartIterator(v_dart);
-            while (b_it.next()) |bd| {
-                if (intrinsic_surface_mesh.isBoundaryDart(bd)) {
-                    // bd is the outgoing boundary dart (CCW-most); phi2(phi_1(bd)) is the CW-most interior dart
-                    v_dart = intrinsic_surface_mesh.phi2(intrinsic_surface_mesh.phi_1(bd));
-                    break;
-                }
-            }
+            // SurfaceMesh guarantees that for boundary vertices, dart(v) is the CW-most interior dart
+            // so vertexDartIterator(v_dart) traverses all interior darts in CCW order spanning [0, angle_sum)
+            const v_dart = intrinsic_surface_mesh.dart(v);
             intrinsic_vertex_extrinsic_sp.valuePtr(v).* = .{
                 .surface_mesh = extrinsic_surface_mesh,
                 .type = .{ .vertex = v_dart }, // after cloning, darts & cells indices coincide between the extrinsic and intrinsic meshes
@@ -307,7 +301,7 @@ pub const ITContext = struct {
         defer edges_queue.deinit(it_ctx.allocator);
         var edge_it = it_ctx.intrinsic_surface_mesh.edgeIterator();
         while (edge_it.next()) |e| {
-            try edges_queue.append(it_ctx.allocator, e); // all edges are initially added to the queue
+            edges_queue.appendAssumeCapacity(e); // all edges are initially added to the queue
         }
         try flipEdgesToDelaunay(it_ctx, &edges_queue, null);
     }

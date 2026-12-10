@@ -164,9 +164,9 @@ pub fn multiSourceDijkstraDistancesAndSources(
         // expand the neighbors of the current vertex
         var dart_it = sm.vertexDartIterator(sm.dart(v));
         while (dart_it.next()) |d| {
-            const nv = sm.vertex(sm.phi1(d));
             const weight = edge_weight.value(sm.edge(d));
             const new_distance = v_info.distance + weight;
+            const nv = sm.vertex(sm.phi1(d));
             if (new_distance < vertex_distance.value(nv)) {
                 vertex_distance.valuePtr(nv).* = new_distance;
                 vertex_source.valuePtr(nv).* = vertex_source.value(v);

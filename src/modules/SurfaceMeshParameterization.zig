@@ -68,21 +68,23 @@ const ParameterizationData = struct {
         uvs: [3][3]Vec2f, // the UV coordinates of the 3 vertices of the triangle in each of the 3 patches
         distance_to_boundary: [3][3]f32, // the distance of the 3 vertices of the triangle to the boundary of the patch in which it is contained (in the UV space of that patch)
 
-        // samples are snapped to vertices of the underlying SurfaceMesh
-        // the X axis of the UV coordinates frame of a sample corresponds to a Dart of its underlying SurfaceMesh vertex
-        // this Dart is the one that is used as the zero angle reference in the intrinsic triangulation initialized from the underlying SurfaceMesh
+        // each sample s is snapped to a vertex v of the underlying SurfaceMesh sm
+        // the X axis of the UV frame of s corresponds to a Dart d of v, which is also used as the zero angle reference of v in the intrinsic triangulation
+        // there are 2 cases:
+        // - v is an interior vertex: d is simply sm.dart(v)
+        // - v is a boundary vertex: d is the CW-most interior dart of v
 
         // const t_uvs: TriangleUVs = ... // given a TriangleUVs
         // const s = t_uvs.samples[0]; // and its first sample
         // const sm_v = pd.sample_surface_point.value(s).type.vertex; // underlying SurfaceMesh vertex corresponding to the sample
-        // const it_v = pd.intrinsic_triangulation_data.extrinsic_vertex_intrinsic_vertex.value(sm_v); // intrinsic vertex corresponding to the underlying SurfaceMesh vertex
-        // const it_v_sp = pd.intrinsic_triangulation_data.intrinsic_vertex_extrinsic_sp.value(it_v); // extrinsic SurfacePoint (i.e. in the underlying SurfaceMesh and here necessarily of vertex type) corresponding to the intrinsic vertex
+        // const it_v = pd.it_ctx.extrinsic_vertex_intrinsic_vertex.value(sm_v); // intrinsic vertex corresponding to the underlying SurfaceMesh vertex
+        // const it_v_sp = pd.it_ctx.intrinsic_vertex_extrinsic_sp.value(it_v); // extrinsic SurfacePoint (i.e. in the underlying SurfaceMesh and here necessarily of vertex type) corresponding to the intrinsic vertex
         // const uv_origin_dart = it_v_sp.type.vertex.dart();
 
         // this is a bit convoluted, but necessary
-        // sm_v is already a vertex of the underlying SurfaceMesh, however, sm_v.dart() might not be the same as
-        // the Dart used to represent the extrinsic SurfacePoint associated to the corresponding intrinsic vertex (it_v_sp.type.vertex.dart())
-        // which is the one that is used as the zero angle reference for the tangent space of the intrinsic vertex (and thus for the UV coordinates of the patch associated to the sample)
+        // sm_v is already a vertex of the underlying SurfaceMesh, however, on boundary vertices, sm_v.dart() can be any Dart of the vertex, while
+        // the Dart used as the zero angle reference and stored in the SurfacePoint associated to the corresponding intrinsic vertex (it_v_sp.type.vertex.dart())
+        // is the CW-most interior Dart (and thus for the UV coordinates of the patch associated to the sample)
         // so we go from sample -> underlying SurfaceMesh vertex -> intrinsic vertex -> extrinsic SurfacePoint -> Dart
 
         pub fn init() TriangleUVs {
@@ -168,8 +170,8 @@ const ParameterizationData = struct {
 
         // snap samples to vertices
         // set of vertices that already have a sample snapped to them, to avoid snapping multiple samples to the same vertex
-        var vertex_sample: std.AutoHashMapUnmanaged(u32, void) = .empty;
-        defer vertex_sample.deinit(pd.app_ctx.allocator);
+        var vertices_with_sample: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        defer vertices_with_sample.deinit(pd.app_ctx.allocator);
         // var connectivity_updated = false;
         var point_it = pd.samples.?.pointIterator();
         while (point_it.next()) |sample| {
@@ -181,34 +183,10 @@ const ParameterizationData = struct {
                 },
                 .edge => |e| {
                     const d = e.dart;
-                    // if (e.t < 0.1) {
-                    //     snapped_to = v0;
-                    // } else if (e.t > 0.9) {
-                    //     snapped_to = v1;
-                    // } else {
-                    //     const pos = sp.readData(Vec3f, .vertex, vertex_position);
-                    //     snapped_to = try pd.surface_mesh.cutEdge(e.cell);
-                    //     vertex_position.valuePtr(snapped_to).* = pos;
-                    //     connectivity_updated = true;
-                    // }
                     snapped_to = if (e.t < 0.5) pd.surface_mesh.vertex(d) else pd.surface_mesh.vertex(pd.surface_mesh.phi1(d));
                 },
                 .face => |f| {
                     const d = f.dart;
-                    // if (f.bcoords[0] > 0.9) {
-                    //     snapped_to = v0;
-                    // } else if (f.bcoords[1] > 0.9) {
-                    //     snapped_to = v1;
-                    // } else if (f.bcoords[2] > 0.9) {
-                    //     snapped_to = v2;
-                    // } else {
-                    //     const pos = sp.readData(Vec3f, .vertex, vertex_position);
-                    //     const d2 = pd.surface_mesh.phi2(d);
-                    //     pd.surface_mesh.removeFace(f.cell);
-                    //     snapped_to = try pd.surface_mesh.closeHoleWithUmbrella(d2);
-                    //     vertex_position.valuePtr(snapped_to).* = pos;
-                    //     connectivity_updated = true;
-                    // }
                     if (f.bcoords[0] >= f.bcoords[1] and f.bcoords[0] >= f.bcoords[2]) {
                         snapped_to = pd.surface_mesh.vertex(d);
                     } else if (f.bcoords[1] >= f.bcoords[0] and f.bcoords[1] >= f.bcoords[2]) {
@@ -219,10 +197,10 @@ const ParameterizationData = struct {
                 },
             }
             const snapped_to_index = snapped_to.index;
-            if (vertex_sample.get(snapped_to_index)) |_| {
+            if (vertices_with_sample.get(snapped_to_index)) |_| {
                 pd.samples.?.removePoint(sample); // remove this sample as it is snapped to a vertex that already has a sample
             } else {
-                try vertex_sample.put(pd.app_ctx.allocator, snapped_to_index, {});
+                try vertices_with_sample.put(pd.app_ctx.allocator, snapped_to_index, {});
                 sp.*.type = .{ .vertex = pd.surface_mesh.dart(snapped_to) };
                 pd.sample_position.valuePtr(sample).* = vertex_position.value(snapped_to);
             }
@@ -286,55 +264,47 @@ const ParameterizationData = struct {
         // each sample corresponds to a vertex in the underlying SurfaceMesh (samples have been snapped to vertices)
         // these vertices are used as the source vertices of a multi-source Dijkstra algorithm
         // that is performed on the intrinsic triangulation
+        var sample_vertices: std.ArrayList(SurfaceMesh.Vertex) = try .initCapacity(pd.app_ctx.allocator, pd.samples.?.nbPoints());
+        defer sample_vertices.deinit(pd.app_ctx.allocator);
 
-        var it_source_vertices: std.ArrayList(SurfaceMesh.Vertex) = try .initCapacity(pd.app_ctx.allocator, pd.samples.?.nbPoints());
-        defer it_source_vertices.deinit(pd.app_ctx.allocator);
-
-        // maps each source vertex of the underlying SurfaceMesh (represented by its index) back to its corresponding sample
-        var source_vertex_sample: std.AutoArrayHashMapUnmanaged(u32, PointCloud.Point) = .empty;
-        defer source_vertex_sample.deinit(pd.app_ctx.allocator);
+        // maps each source vertex of the underlying SurfaceMesh back to its corresponding sample
+        var vertex_sample: std.AutoArrayHashMapUnmanaged(SurfaceMesh.Vertex, PointCloud.Point) = .empty;
+        defer vertex_sample.deinit(pd.app_ctx.allocator);
 
         var point_it = pd.samples.?.pointIterator();
         while (point_it.next()) |sample| {
             const sp = pd.sample_surface_point.value(sample);
             if (sp.type == .vertex) { // all samples are snapped to vertices, so this is always true
                 const it_v = pd.surface_mesh.vertex(sp.type.vertex);
-                try it_source_vertices.append(pd.app_ctx.allocator, it_v);
-                try source_vertex_sample.put(pd.app_ctx.allocator, it_v.index, sample);
+                sample_vertices.appendAssumeCapacity(it_v);
+                try vertex_sample.put(pd.app_ctx.allocator, it_v, sample);
             } else unreachable; // all samples are snapped to vertices, so this should never happen
         }
 
-        // compute the closest source vertex and distance to it for each vertex in the intrinsic triangulation
-        var it_closest_source_distance = try pd.it_ctx.?.intrinsic_surface_mesh.addData(.vertex, f32, "it_closest_source_distance");
-        defer pd.it_ctx.?.intrinsic_surface_mesh.removeData(it_closest_source_distance);
-        var it_closest_source_vertex = try pd.it_ctx.?.intrinsic_surface_mesh.addData(.vertex, ?SurfaceMesh.Vertex, "it_closest_source_vertex");
-        defer pd.it_ctx.?.intrinsic_surface_mesh.removeData(it_closest_source_vertex);
+        // compute the closest source vertex and distance to it for each vertex
+        var vertex_closest_source_distance, _ = try pd.surface_mesh.getOrAddData(.vertex, f32, "closest_source_distance");
+        var vertex_closest_source_vertex, _ = try pd.surface_mesh.getOrAddData(.vertex, ?SurfaceMesh.Vertex, "closest_source_vertex");
         try distance.multiSourceDijkstraDistancesAndSources(
             pd.app_ctx.allocator,
             pd.it_ctx.?.intrinsic_surface_mesh,
-            it_source_vertices.items,
+            sample_vertices.items,
             pd.it_ctx.?.intrinsic_edge_length,
-            &it_closest_source_distance,
-            &it_closest_source_vertex,
+            &vertex_closest_source_distance,
+            &vertex_closest_source_vertex,
         );
-
-        // for inspection purposes only,
-        // copy back the closest source distance and corresponding sample color in the underlying SurfaceMesh
-        var vertex_distance, _ = try pd.surface_mesh.getOrAddData(.vertex, f32, "closest_source_distance");
-        var vertex_color, _ = try pd.surface_mesh.getOrAddData(.vertex, Vec3f, "closest_sample_color");
-        var it_v_it = pd.it_ctx.?.intrinsic_surface_mesh.vertexIterator();
-        while (it_v_it.next()) |v| {
-            vertex_distance.valuePtr(v).* = it_closest_source_distance.value(v);
-            // if the closest source vertex of it_v is not defined, it means it was not reachable from any source vertex
-            if (it_closest_source_vertex.value(v)) |sv| {
-                const sample = source_vertex_sample.get(sv.index).?; // get the sample corresponding to the closest source vertex
-                vertex_color.valuePtr(v).* = pd.sample_color.value(sample);
+        pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.surface_mesh, .vertex, f32, vertex_closest_source_distance);
+        // optional and for inspection only: copy the color of its closest sample to each vertex
+        var vertex_closest_source_color, _ = try pd.surface_mesh.getOrAddData(.vertex, Vec3f, "closest_source_color");
+        var v_it = pd.surface_mesh.vertexIterator();
+        while (v_it.next()) |v| {
+            if (vertex_closest_source_vertex.value(v)) |sv| {
+                const s = vertex_sample.get(sv).?;
+                vertex_closest_source_color.valuePtr(v).* = pd.sample_color.value(s);
             } else {
-                std.debug.print("Vertex {d} is not reachable from any source vertex\n", .{v.index});
+                vertex_closest_source_color.valuePtr(v).* = .{ 0, 0, 0 };
             }
         }
-        pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.surface_mesh, .vertex, f32, vertex_distance);
-        pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.surface_mesh, .vertex, Vec3f, vertex_color);
+        pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.surface_mesh, .vertex, Vec3f, vertex_closest_source_color);
 
         // build the samples SurfaceMesh as the dual of the partition of the underlying SurfaceMesh induced by the computed closest source vertices
         defer {
@@ -355,11 +325,11 @@ const ParameterizationData = struct {
         while (point_it.next()) |sample| {
             const sp = pd.sample_surface_point.value(sample);
             if (sp.type == .vertex) { // all samples are snapped to vertices, so this is always true
-                const vertex = try pd.samples_surface_mesh.?.addCell(.vertex); // get a new vertex
+                const vertex = try pd.samples_surface_mesh.?.addCell(.vertex); // add a new vertex
                 pd.ssm_vertex_position.valuePtr(vertex).* = pd.sample_position.value(sample); // copy the position of the sample to the new vertex
                 pd.ssm_vertex_sample.valuePtr(vertex).* = sample; // map the new vertex to the sample
                 sample_ssm_vertex.valuePtr(sample).* = vertex; // map the sample to the new vertex
-                ssm_darts_of_vertex.valuePtr(vertex).* = try .initCapacity(darts_array_lists_arena.allocator(), 8);
+                ssm_darts_of_vertex.valuePtr(vertex).* = try .initCapacity(darts_array_lists_arena.allocator(), 16);
             } else unreachable; // all samples are snapped to vertices, so this should never happen
         }
         // create a face in the samples SurfaceMesh for each face in the intrinsic triangulation that has 3 different closest source vertices
@@ -373,13 +343,13 @@ const ParameterizationData = struct {
             const fv0 = pd.it_ctx.?.intrinsic_surface_mesh.vertex(d);
             const fv1 = pd.it_ctx.?.intrinsic_surface_mesh.vertex(pd.it_ctx.?.intrinsic_surface_mesh.phi1(d));
             const fv2 = pd.it_ctx.?.intrinsic_surface_mesh.vertex(pd.it_ctx.?.intrinsic_surface_mesh.phi_1(d));
-            const sv0 = it_closest_source_vertex.value(fv0);
-            const sv1 = it_closest_source_vertex.value(fv1);
-            const sv2 = it_closest_source_vertex.value(fv2);
+            const sv0 = vertex_closest_source_vertex.value(fv0);
+            const sv1 = vertex_closest_source_vertex.value(fv1);
+            const sv2 = vertex_closest_source_vertex.value(fv2);
             if (sv0 != null and sv1 != null and sv2 != null) {
-                const s0 = source_vertex_sample.get(sv0.?.index).?; // these vertices are source vertices, so they must have a corresponding sample
-                const s1 = source_vertex_sample.get(sv1.?.index).?;
-                const s2 = source_vertex_sample.get(sv2.?.index).?;
+                const s0 = vertex_sample.get(sv0.?).?; // these vertices are source vertices, so they must have a corresponding sample
+                const s1 = vertex_sample.get(sv1.?).?;
+                const s2 = vertex_sample.get(sv2.?).?;
                 if (s0 != s1 and s1 != s2 and s2 != s0) {
                     const s0_ssm_vertex = sample_ssm_vertex.value(s0); // get the vertices in the samples SurfaceMesh corresponding to the samples
                     const s1_ssm_vertex = sample_ssm_vertex.value(s1);
@@ -886,11 +856,11 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
 }
 
 /// Part of the Module interface.
-/// If the destroyed SurfaceMesh is used as samples SurfaceMesh for a SurfaceMesh, inform the associated ParameterizationData.
+/// If the destroyed SurfaceMesh is the samples SurfaceMesh for a SurfaceMesh, inform the associated ParameterizationData.
 /// If the destroyed SurfaceMesh is the underlying SurfaceMesh of a ParameterizationData, inform the associated ParameterizationData.
 pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smp: *SurfaceMeshParameterization = @alignCast(@fieldParentPtr("module", m));
-    // first case: the destroyed SurfaceMesh is used as samples SurfaceMesh for a SurfaceMesh
+    // first case: the destroyed SurfaceMesh is the samples SurfaceMesh for a SurfaceMesh
     var it = smp.surface_meshes_data.valueIterator();
     while (it.next()) |pd| {
         if (pd.samples_surface_mesh == surface_mesh) {
@@ -1038,8 +1008,7 @@ pub fn rightPanel(m: *Module) void {
         }
         if (c.ImGui_ButtonEx("Connect samples", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
             // if needed, initialize the intrinsic triangulation context and flip edges to make it Delaunay
-            // WARNING: strong hypothesis that the underlying SurfaceMesh is not modified between successive calls
-            // otherwise, the intrinsic triangulation should be re-initialized and the Delaunay flip should be performed again
+            // the IT context is reset when the underlying SurfaceMesh is modified (see surfaceMeshConnectivityUpdated)
             if (pd.it_ctx == null) {
                 pd.it_ctx = intrinsic_triangulation.ITContext.init(
                     smp.app_ctx.allocator,

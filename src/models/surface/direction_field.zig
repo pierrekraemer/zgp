@@ -52,14 +52,13 @@ inline fn wrapMinusPiToPi(rad: f64) f64 {
 fn normalizedHalfedgeAngleRad(
     it_ctx: *const intrinsic_triangulation.ITContext,
     d: SurfaceMesh.Dart,
-    is_boundary_vertex: bool,
 ) f64 {
     const int_sm = it_ctx.intrinsic_surface_mesh;
     const v = int_sm.vertex(d);
     const theta_sum: f64 = @floatCast(it_ctx.extrinsic_vertex_angle_sum.value(v));
     if (theta_sum <= 0.0) return 0.0;
     const raw: f64 = @floatCast(it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.value(d));
-    const target_span: f64 = if (is_boundary_vertex) std.math.pi else std.math.tau;
+    const target_span: f64 = if (int_sm.isBoundaryVertex(v)) std.math.pi else std.math.tau;
     return (raw / theta_sum) * target_span;
 }
 
@@ -102,7 +101,6 @@ pub const SmoothDirectionFieldContext = struct {
     surface_mesh: *SurfaceMesh,
     nb_vertices: u32,
     vertex_index: SurfaceMesh.VertexData(u32),
-    ref_angle_offset: []f64, // offset from intrinsic vertex reference dart to sm.dart(v) in radians
 
     factorized_A: FactorizedSparseMatrix,
     rhs_buf: []eigen.Scalar,
@@ -134,40 +132,6 @@ pub const SmoothDirectionFieldContext = struct {
         var vertex_it = sm.vertexIterator();
         while (vertex_it.next()) |v| : (nb_vertices += 1) {
             vertex_index.valuePtr(v).* = nb_vertices;
-        }
-
-        const is_boundary_vertex = try allocator.alloc(bool, nb_vertices);
-        defer allocator.free(is_boundary_vertex);
-
-        const ref_angle_offset = try allocator.alloc(f64, nb_vertices);
-        errdefer allocator.free(ref_angle_offset);
-
-        vertex_it.reset();
-        while (vertex_it.next()) |v| {
-            const idx = vertex_index.value(v);
-            const sm_dart = sm.dart(v);
-            const is_bnd = sm.isOrbitIncidentToBoundary(sm_dart, .vertex);
-            is_boundary_vertex[idx] = is_bnd;
-            if (!is_bnd) {
-                ref_angle_offset[idx] = 0.0;
-            } else {
-                // On boundary vertices, ITContext's reference dart is the CW-most interior dart d_start,
-                // whereas vertex_tangent_basis uses sm.dart(v). Record the offset between them.
-                const d_start = it_ctx.intrinsic_vertex_extrinsic_sp.value(v).type.vertex;
-                const theta_sum: f64 = @floatCast(it_ctx.extrinsic_vertex_angle_sum.value(v));
-                var raw_ref: f64 = 0.0;
-                var d_it = sm.vertexDartIterator(d_start);
-                while (d_it.next()) |d| {
-                    if (d == sm_dart) break;
-                    if (!sm.isBoundaryDart(d)) {
-                        raw_ref += @floatCast(it_ctx.extrinsic_corner_angle.data.value(d));
-                    }
-                }
-                ref_angle_offset[idx] = if (theta_sum > 0.0)
-                    (raw_ref / theta_sum) * std.math.pi
-                else
-                    0.0;
-            }
         }
 
         // Compute intrinsic barycentric vertex areas (1/3 of incident intrinsic face areas).
@@ -223,8 +187,8 @@ pub const SmoothDirectionFieldContext = struct {
             if (!std.math.isFinite(w_f32)) continue;
             const w: f64 = @floatCast(w_f32);
 
-            const theta_h = normalizedHalfedgeAngleRad(it_ctx, d, is_boundary_vertex[i]);
-            const theta_twin = normalizedHalfedgeAngleRad(it_ctx, dd, is_boundary_vertex[j]);
+            const theta_h = normalizedHalfedgeAngleRad(it_ctx, d);
+            const theta_twin = normalizedHalfedgeAngleRad(it_ctx, dd);
             const phi_h = theta_h - theta_twin - std.math.pi;
             const c_phi = @cos(phi_h);
             const s_phi = @sin(phi_h);
@@ -313,7 +277,6 @@ pub const SmoothDirectionFieldContext = struct {
             .surface_mesh = sm,
             .nb_vertices = nb_vertices,
             .vertex_index = vertex_index,
-            .ref_angle_offset = ref_angle_offset,
             .factorized_A = factorized_A,
             .rhs_buf = rhs_buf,
             .sol_buf = sol_buf,
@@ -338,7 +301,6 @@ pub const SmoothDirectionFieldContext = struct {
         ctx.schur_mat.deinit(ctx.allocator);
         ctx.allocator.free(ctx.sol_buf);
         ctx.allocator.free(ctx.rhs_buf);
-        ctx.allocator.free(ctx.ref_angle_offset);
         ctx.factorized_A.deinit();
         ctx.surface_mesh.removeData(ctx.vertex_index);
     }
@@ -509,7 +471,7 @@ pub const SmoothDirectionFieldContext = struct {
         }
     }
 
-    /// Convert a solved scalar angle field (in radians relative to the intrinsic reference dart)
+    /// Convert a solved scalar angle field (in radians relative to the vertex representative dart)
     /// into a unit-length 3D tangent vector field using `vertex_tangent_basis`.
     pub fn convertToVectorField(
         ctx: *const SmoothDirectionFieldContext,
@@ -519,8 +481,7 @@ pub const SmoothDirectionFieldContext = struct {
     ) void {
         var vertex_it = ctx.surface_mesh.vertexIterator();
         while (vertex_it.next()) |v| {
-            const idx = ctx.vertex_index.value(v);
-            const a: f32 = @floatCast(@as(f64, angle_field.value(v)) - ctx.ref_angle_offset[idx]);
+            const a = angle_field.value(v);
             const basis = vertex_tangent_basis.value(v);
             out_vectors.valuePtr(v).* = vec.add(
                 vec.mulScalar(basis[0], @cos(a)),

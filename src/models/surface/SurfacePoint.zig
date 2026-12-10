@@ -39,7 +39,7 @@ pub fn readData(sp: *const SurfacePoint, comptime T: type, comptime cell_type: S
             // if the data is defined on edges, take the value of an arbitrary edge incident to the vertex
             .edge => data.value(sp.surface_mesh.edge(v)),
             // if the data is defined on faces, take the value of an arbitrary non-boundary face incident to the vertex
-            .face => data.value(sp.surface_mesh.face(sp.surface_mesh.orbitNonBoundaryDart(v, .vertex))),
+            .face => data.value(sp.surface_mesh.face(sp.surface_mesh.dart(sp.surface_mesh.vertex(v)))),
             else => unreachable,
         },
         // the SurfacePoint sits on an edge
@@ -55,7 +55,7 @@ pub fn readData(sp: *const SurfacePoint, comptime T: type, comptime cell_type: S
             // if the data is defined on edges, simply take the value of the edge
             .edge => data.value(sp.surface_mesh.edge(e.dart)),
             // if the data is defined on faces, take the value of the first non-boundary face incident to the edge
-            .face => data.value(sp.surface_mesh.face(sp.surface_mesh.orbitNonBoundaryDart(e.dart, .edge))),
+            .face => data.value(sp.surface_mesh.face(sp.surface_mesh.dart(sp.surface_mesh.edge(e.dart)))),
             else => unreachable,
         },
         // the SurfacePoint sits on a face

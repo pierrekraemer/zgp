@@ -174,7 +174,7 @@ pub fn isotropicRemeshing(
         vertex_it.reset();
         while (vertex_it.nextSafe()) |vertex| {
             const d = sm.dart(vertex);
-            if (sm.degree(vertex) != 3 or feature_vertex.isMarked(vertex) or sm.isOrbitIncidentToBoundary(d, .vertex)) {
+            if (sm.degree(vertex) != 3 or feature_vertex.isMarked(vertex) or sm.isBoundaryVertex(vertex)) {
                 continue;
             }
             var dart_it = sm.vertexDartIterator(d);
@@ -303,10 +303,10 @@ pub fn isotropicRemeshing(
                 vec.add(vertex_position.value(v1), vertex_position.value(v2)),
                 0.5,
             );
-            if (!sm.isOrbitIncidentToBoundary(d, .edge)) {
-                if (sm.isOrbitIncidentToBoundary(d, .vertex)) {
+            if (!sm.isBoundaryEdge(edge)) {
+                if (sm.isBoundaryVertex(v1)) {
                     new_pos = vertex_position.value(v1);
-                } else if (sm.isOrbitIncidentToBoundary(d1, .vertex)) {
+                } else if (sm.isBoundaryVertex(v2)) {
                     new_pos = vertex_position.value(v2);
                 }
             }
@@ -394,7 +394,7 @@ pub fn isotropicRemeshing(
                 pub fn run(t: *const @This(), vertex: SurfaceMesh.Vertex) void {
                     const p = t.vertex_position.value(vertex);
                     const vd = t.sm.dart(vertex);
-                    if (t.sm.isOrbitIncidentToBoundary(vd, .vertex) or
+                    if (t.sm.isBoundaryVertex(vertex) or
                         (t.preserve_features and t.feature_vertex.isMarked(vertex)))
                     {
                         t.vertex_position_new.valuePtr(vertex).* = p;

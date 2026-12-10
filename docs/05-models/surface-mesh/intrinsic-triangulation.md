@@ -13,7 +13,7 @@ Implements a **signpost intrinsic triangulation** engine (`ITContext`) that main
 ## Key Types & Entry Points
 
 - `ITContext`:
-  - `init` / `deinit` — Clones topology without cell data (`cloneWithoutCellData`) so original vertex indices match the extrinsic mesh, and initializes intrinsic edge lengths, corner angles, face areas, cotan weights, and signpost angles (`intrinsic_halfedge_extrinsic_sp_angle`). For boundary vertices, selects the CW-most interior dart `phi2(phi_1(bd))` as the reference dart and skips boundary darts when accumulating `extrinsic_vertex_angle_sum`.
+  - `init` / `deinit` — Clones topology without cell data (`cloneWithoutCellData`) so original vertex indices match the extrinsic mesh, and initializes intrinsic edge lengths, corner angles, face areas, cotan weights, and signpost angles (`intrinsic_halfedge_extrinsic_sp_angle`). Relies on `SurfaceMesh` guaranteeing that `dart(v)` is already the CW-most interior dart on boundary vertices, and skips boundary darts when accumulating `extrinsic_vertex_angle_sum`.
   - `flipEdge` — Performs an intrinsic edge flip updating edge lengths (law of cosines in unfolded diamond), corner angles, areas, cotan weights, and signpost angles (wrapped modulo the vertex's `angle_sum` into `[0, angle_sum)`).
   - `flipToDelaunay` / `flipEdgesToDelaunay` — Flips non-Delaunay intrinsic edges until the intrinsic Delaunay condition holds (with optional callbacks).
   - `refineDelaunay` / `insertIntrinsicTriangleCircumcenter` / `triangleCircumradiusToShortestEdgeRatioSquared` — Intrinsic Delaunay refinement by inserting Steiner vertices at triangle circumcenters.

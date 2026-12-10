@@ -63,10 +63,10 @@ const QEMDecimationContext = struct {
         );
 
         var p: ?Vec3f = null;
-        if (!sm.isOrbitIncidentToBoundary(d, .edge)) {
-            if (sm.isOrbitIncidentToBoundary(d, .vertex)) {
+        if (!sm.isBoundaryEdge(edge)) {
+            if (sm.isBoundaryVertex(v1)) {
                 p = qem_ctx.vertex_position.value(v1); // put on v1 if v1 is on boundary and v2 is not
-            } else if (sm.isOrbitIncidentToBoundary(d1, .vertex)) {
+            } else if (sm.isBoundaryVertex(v2)) {
                 p = qem_ctx.vertex_position.value(v2); // put on v2 if v2 is on boundary and v1 is not
             }
         }
