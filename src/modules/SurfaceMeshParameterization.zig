@@ -76,6 +76,7 @@ pub const ParameterizationData = struct {
 
     samples_connected: bool = false,
     uv_computed: bool = false,
+    face_distortions: ?SurfaceMesh.FaceData(f32) = null,
 
     // we keep track of sampleID of samples for each underlying surfacemesh vertices to make easier later field computations
     // we store -1 for vertices which don't have sample on them
@@ -1042,6 +1043,34 @@ pub const ParameterizationData = struct {
         zgp_log.info("Patches parameterized in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
     }
 
+    fn computeTriangleDistortion(
+        pd: *const ParameterizationData,
+        vertex_position: SurfaceMesh.VertexData(Vec3f),
+        face_distortions: *SurfaceMesh.FaceData(f32),
+    ) void {
+        const sm = pd.surface_mesh;
+        var face_it = sm.faceIterator();
+        while (face_it.next()) |face| {
+            const distortion = face_distortions.valuePtr(face);
+            const d = pd.triangle_dart.value(face);
+            const positions = [3]Vec3f{
+                vertex_position.value(sm.vertex(d)),
+                vertex_position.value(sm.vertex(sm.phi1(d))),
+                vertex_position.value(sm.vertex(sm.phi_1(d))),
+            };
+            const triangle_uvs = pd.triangle_uvs.value(face);
+            for (triangle_uvs.samples, triangle_uvs.uvs) |sample, uvs| {
+                if (sample == invalid_index) continue;
+                // TODO: Use positions and uvs to compute this patch's contribution to distortion.*.
+                _ = distortion;
+                _ = positions;
+                _ = uvs;
+            }
+        }
+        pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .face, f32, face_distortions.*);
+        pd.app_ctx.view.requestRedraw();
+    }
+
     // this function is called when the underlying SurfaceMesh is destroyed
     fn surfaceMeshDestroyed(pd: *ParameterizationData) !void {
         if (pd.it_ctx) |*it_ctx| {
@@ -1189,6 +1218,8 @@ pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
 pub fn surfaceMeshConnectivityUpdated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smp: *SurfaceMeshParameterization = @alignCast(@fieldParentPtr("module", m));
     const pd = smp.surface_meshes_data.getPtr(surface_mesh) orelse return;
+    pd.samples_connected = false;
+    pd.uv_computed = false;
     if (pd.it_ctx) |*it_ctx| {
         it_ctx.deinit();
         pd.it_ctx = null;
@@ -1531,6 +1562,34 @@ pub fn rightPanel(m: *Module) void {
             );
             c.ImGui_EndDisabled();
         }
+    }
+    {
+        c.ImGui_SeparatorText("Triangle distortion");
+        c.ImGui_Text("Face distortion data (to write)");
+        c.ImGui_PushID("FaceDistortionData");
+        switch (imgui_utils.surfaceMeshCellDataComboBox(sm, .face, f32, pd.face_distortions)) {
+            .unchanged => {},
+            .cleared => pd.face_distortions = null,
+            .changed => |data| pd.face_distortions = data,
+        }
+        c.ImGui_PopID();
+        if (c.ImGui_ButtonEx(c.ICON_FA_DATABASE ++ " Create distortion data", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
+            const data, const created = sm.getOrAddData(.face, f32, "face_distortions") catch |err| {
+                zgp_log.err("Error creating face distortion data: {}", .{err});
+                return;
+            };
+            if (created) {
+                data.data.fill(0.0);
+                sm_store.surfaceMeshDataUpdated(sm, .face, f32, data);
+            }
+            pd.face_distortions = data;
+        }
+        const disabled = !pd.uv_computed or info.std_datas.vertex_position == null or pd.face_distortions == null;
+        if (disabled) c.ImGui_BeginDisabled(true);
+        if (c.ImGui_ButtonEx("Compute per-triangle distortion", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
+            pd.computeTriangleDistortion(info.std_datas.vertex_position.?, &pd.face_distortions.?);
+        }
+        if (disabled) c.ImGui_EndDisabled();
     }
     {
         c.ImGui_SeparatorText("Display vertices UVs");
