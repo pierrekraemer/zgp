@@ -37,7 +37,7 @@ const ParameterizationData = struct {
     it_ctx: ?intrinsic_triangulation.ITContext = null,
 
     // samples are SurfacePoints that lie on the underlying SurfaceMesh (snapped to vertices, for now)
-    // each sample gives rise to a local parameterization patch
+    // each sample gives rise to a local parameterization patch, in the 1-ring of the triangulation of the samples
     samples: ?*PointCloud = null,
     sample_surface_point: PointCloud.PointData(SurfacePoint) = undefined, // for each sample, the corresponding SurfacePoint on the underlying SurfaceMesh
     sample_position: PointCloud.PointData(Vec3f) = undefined, // optional, only useful for inspection of the samples
@@ -46,15 +46,15 @@ const ParameterizationData = struct {
     // the samples SurfaceMesh is a triangulation of the samples
     // it is computed as the dual of the discrete geodesic Voronoi diagram of the samples, computed on the Delaunay intrinsic triangulation of the underlying SurfaceMesh
     // each vertex of the samples SurfaceMesh corresponds to a sample
-    // each edge of the samples SurfaceMesh is associated with a shortest edge path on the underlying SurfaceMesh
+    // each edge of the samples SurfaceMesh is associated with an edge path on the underlying SurfaceMesh
     samples_surface_mesh: ?*SurfaceMesh = null,
     ssm_vertex_sample: SurfaceMesh.VertexData(PointCloud.Point) = undefined, // for each vertex, the corresponding sample
-    ssm_edge_path: SurfaceMesh.EdgeData(std.ArrayList(SurfaceMesh.Dart)) = undefined, // for each edge, the corresponding shortest edge path on the underlying SurfaceMesh
+    ssm_edge_path: SurfaceMesh.EdgeData(std.ArrayList(SurfaceMesh.Dart)) = undefined, // for each edge, the corresponding edge path on the underlying SurfaceMesh
     ssm_vertex_position: SurfaceMesh.VertexData(Vec3f) = undefined, // optional, only useful for inspection of the samples SurfaceMesh
 
     // a parameterization patch is computed for each sample within the region of the underlying SurfaceMesh that corresponds to the 1-ring of the sample in the samples SurfaceMesh
-    // each triangle of the samples SurfaceMesh corresponds to a region of the underlying SurfaceMesh delimited by the shortest edge paths between the 3 samples of the triangle
-    // each triangle of the underlying SurfaceMesh is thus associated with 3 parameterization patches, one for each of the 3 samples of the triangle of the samples SurfaceMesh that contains it
+    // each triangle of the samples SurfaceMesh corresponds to a region of the underlying SurfaceMesh delimited by the edge paths between the 3 samples of the triangle
+    // each triangle of the underlying SurfaceMesh is thus associated with 3 parameterization patches, one for each of the 3 samples of the triangle region of the samples SurfaceMesh that contains it
     // for each of these 3 patches, the TriangleUVs data stores the index of the sample along with the UV coordinates of the 3 vertices of the triangle in that patch
     triangle_uvs: SurfaceMesh.FaceData(TriangleUVs) = undefined,
     // for each face of the underlying SurfaceMesh, the canonical dart used to represent it, so that the vertices of the face can be accessed in a consistent order
@@ -69,23 +69,16 @@ const ParameterizationData = struct {
         distance_to_boundary: [3][3]f32, // the distance of the 3 vertices of the triangle to the boundary of the patch in which it is contained (in the UV space of that patch)
 
         // each sample s is snapped to a vertex v of the underlying SurfaceMesh sm
-        // the X axis of the UV frame of s corresponds to a Dart d of v, which is also used as the zero angle reference of v in the intrinsic triangulation
+        // v has a representative Dart d (sm.dart(v))
+        // the X axis of the UV frame of s (0 angle direction) is aligned with the edge d
         // there are 2 cases:
-        // - v is an interior vertex: d is simply sm.dart(v)
+        // - v is an interior vertex: d is an arbitrary dart of v
         // - v is a boundary vertex: d is the CW-most interior dart of v
 
         // const t_uvs: TriangleUVs = ... // given a TriangleUVs
-        // const s = t_uvs.samples[0]; // and its first sample
-        // const sm_v = pd.sample_surface_point.value(s).type.vertex; // underlying SurfaceMesh vertex corresponding to the sample
-        // const it_v = pd.it_ctx.extrinsic_vertex_intrinsic_vertex.value(sm_v); // intrinsic vertex corresponding to the underlying SurfaceMesh vertex
-        // const it_v_sp = pd.it_ctx.intrinsic_vertex_extrinsic_sp.value(it_v); // extrinsic SurfacePoint (i.e. in the underlying SurfaceMesh and here necessarily of vertex type) corresponding to the intrinsic vertex
-        // const uv_origin_dart = it_v_sp.type.vertex.dart();
-
-        // this is a bit convoluted, but necessary
-        // sm_v is already a vertex of the underlying SurfaceMesh, however, on boundary vertices, sm_v.dart() can be any Dart of the vertex, while
-        // the Dart used as the zero angle reference and stored in the SurfacePoint associated to the corresponding intrinsic vertex (it_v_sp.type.vertex.dart())
-        // is the CW-most interior Dart (and thus for the UV coordinates of the patch associated to the sample)
-        // so we go from sample -> underlying SurfaceMesh vertex -> intrinsic vertex -> extrinsic SurfacePoint -> Dart
+        // const s0 = t_uvs.samples[0]; // and one of its samples
+        // const sm_v0 = pd.sample_surface_point.value(s0).type.vertex; // underlying SurfaceMesh vertex corresponding to the sample
+        // const d0 = pd.surface_mesh.dart(sm_v0); // dart whose edge is aligned with the X axis of s0's UV frame and has 0 angle in a given direction field
 
         pub fn init() TriangleUVs {
             return .{
@@ -210,23 +203,11 @@ const ParameterizationData = struct {
         point_it.reset();
         var r = pd.app_ctx.rng.random();
         while (point_it.next()) |point| {
-            pd.sample_color.valuePtr(point).* = .{ 0.5 + 0.5 * r.float(f32), 0.5 + 0.5 * r.float(f32), 0.5 + 0.5 * r.float(f32) };
+            pd.sample_color.valuePtr(point).* = .{ 0.3 + 0.7 * r.float(f32), 0.3 + 0.7 * r.float(f32), 0.3 + 0.7 * r.float(f32) };
         }
 
         const elapsed: f64 = @floatFromInt(std.Io.Timestamp.untilNow(t, pd.app_ctx.io, .real).nanoseconds);
         zgp_log.info("Samples computed in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
-
-        // if (connectivity_updated) {
-        //     if (builtin.mode == .Debug) {
-        //         const ok = try pd.surface_mesh.checkIntegrity();
-        //         if (!ok) {
-        //             zgp_log.err("SurfaceMesh integrity check failed after snapping samples to vertices", .{});
-        //             return error.InvalidSurfaceMesh;
-        //         }
-        //     }
-        //     pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.surface_mesh, .vertex, Vec3f, vertex_position);
-        //     pd.app_ctx.surface_mesh_store.surfaceMeshConnectivityUpdated(pd.surface_mesh);
-        // }
 
         pd.app_ctx.point_cloud_store.pointCloudConnectivityUpdated(pd.samples.?);
         pd.app_ctx.point_cloud_store.pointCloudDataUpdated(pd.samples.?, Vec3f, pd.sample_position);

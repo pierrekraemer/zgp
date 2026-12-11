@@ -45,7 +45,7 @@ Always respect these when reading or modifying code:
    - Concrete modules live as value fields on `AppContext` (default-initialized), then `AppContext.wireUp()` calls `.init(app_ctx)` and appends `&module` to `app_ctx.modules`. Do not move `AppContext` after `wireUp()` (module pointers and `@fieldParentPtr` rely on stable addresses).
 4. **`SurfaceMesh` combinatorial map rules**:
    - Boundary faces exist explicitly as cycles of **boundary darts** (`isBoundaryDart(d) == true`, `face(d).index == invalid_index`). Boundary faces have **no** `Face` cell in `face_data`.
-   - Representative darts (`vertex_dart`, `edge_dart`, `face_dart`) must **never** be boundary darts.
+   - Representative darts (`vertex_dart`, `edge_dart`, `face_dart`) must **never** be boundary darts; furthermore, for any boundary vertex, `vertex_dart` is always its **CW-most interior dart** (`isBoundaryDart(phi2(dart(v))) == true`). Thus `isBoundaryVertex(v)`, `isBoundaryEdge(e)`, and `isOrbitIncidentToBoundary(d, ...)` are all $O(1)$.
    - `dartIterator()`, `halfedgeIterator()`, `cornerIterator()`, and vertex/edge orbit iterators (`vertexDartIterator`, `edgeDartIterator`) all include **boundary darts** — filter with `if (sm.isBoundaryDart(d)) continue;` whenever an operation requires an interior dart (e.g., accessing `sm.face(d)`).
    - Never assume dense indices `0..nbElements()` in a `DataContainer`; deleted slots form an inactive free-list. Always use iterators (`cellIterator`, `pointIterator`, `indexIterator`), or `nextSafe()` when deleting during iteration.
 5. **OpenGL 4.1 Core & math conventions**:
