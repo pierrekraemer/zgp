@@ -115,7 +115,6 @@ pub fn Data(comptime T: type) type {
         }
 
         pub fn copyFrom(self: *Self, other: *const Self) void {
-            assert(self.data_gen.container == other.data_gen.container);
             assert(self.storage.items.len == other.storage.items.len);
             if (self == other) return;
             @memcpy(self.storage.items, other.storage.items);

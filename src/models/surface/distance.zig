@@ -53,6 +53,12 @@ pub const ShortestEdgePathContext = struct {
         sep_ctx.surface_mesh.removeData(sep_ctx.incoming_dart);
     }
 
+    const IdentityWeight = struct {
+        pub fn edgeWeight(_: @This(), _: SurfaceMesh.Vertex, _: SurfaceMesh.Vertex, base_weight: f32) f32 {
+            return base_weight;
+        }
+    };
+
     /// Compute the shortest edge path between two vertices of the SurfaceMesh using Dijkstra's algorithm.
     /// Returns an ArrayList(Dart) representing the oriented edges of the path (caller owns the returned ArrayList).
     pub fn shortestEdgePathBetweenVertices(
@@ -61,6 +67,23 @@ pub const ShortestEdgePathContext = struct {
         v_start: SurfaceMesh.Vertex,
         v_end: SurfaceMesh.Vertex,
     ) !std.ArrayList(SurfaceMesh.Dart) {
+        return sep_ctx.shortestEdgePathBetweenVerticesWeighted(allocator, v_start, v_end, IdentityWeight{});
+    }
+
+    /// Compute the shortest edge path between two vertices of the SurfaceMesh using Dijkstra's algorithm
+    /// with edge weights modulated by `weight_ctx.edgeWeight(u, v, base_weight)`.
+    /// Returns an ArrayList(Dart) representing the oriented edges of the path (caller owns the returned ArrayList).
+    pub fn shortestEdgePathBetweenVerticesWeighted(
+        sep_ctx: *ShortestEdgePathContext,
+        allocator: std.mem.Allocator,
+        v_start: SurfaceMesh.Vertex,
+        v_end: SurfaceMesh.Vertex,
+        weight_ctx: anytype,
+    ) !std.ArrayList(SurfaceMesh.Dart) {
+        if (v_start.index == v_end.index) {
+            return .empty;
+        }
+
         sep_ctx.incoming_dart.data.fill(null);
         sep_ctx.dart_queue.clearRetainingCapacity();
 
@@ -68,9 +91,12 @@ pub const ShortestEdgePathContext = struct {
         {
             var dart_it = sep_ctx.surface_mesh.vertexDartIterator(sep_ctx.surface_mesh.dart(v_start));
             while (dart_it.next()) |d| {
+                const nv = sep_ctx.surface_mesh.vertex(sep_ctx.surface_mesh.phi1(d));
+                const base_weight = sep_ctx.edge_weight.value(sep_ctx.surface_mesh.edge(d));
+                const weight = weight_ctx.edgeWeight(v_start, nv, base_weight);
                 try sep_ctx.dart_queue.push(
                     allocator,
-                    .{ .dart = d, .distance = sep_ctx.edge_weight.value(sep_ctx.surface_mesh.edge(d)) },
+                    .{ .dart = d, .distance = weight },
                 );
             }
         }
@@ -102,7 +128,8 @@ pub const ShortestEdgePathContext = struct {
             while (dart_it.next()) |d| {
                 const nv = sep_ctx.surface_mesh.vertex(sep_ctx.surface_mesh.phi1(d));
                 if (sep_ctx.incoming_dart.value(nv) == null) {
-                    const weight = sep_ctx.edge_weight.value(sep_ctx.surface_mesh.edge(d));
+                    const base_weight = sep_ctx.edge_weight.value(sep_ctx.surface_mesh.edge(d));
+                    const weight = weight_ctx.edgeWeight(pointed_v, nv, base_weight);
                     try sep_ctx.dart_queue.push(allocator, .{
                         .dart = d,
                         .distance = d_info.distance + weight,
@@ -121,7 +148,7 @@ pub const ShortestEdgePathContext = struct {
 pub fn multiSourceDijkstraDistancesAndSources(
     allocator: std.mem.Allocator,
     sm: *SurfaceMesh,
-    source_vertices: []SurfaceMesh.Vertex,
+    source_vertices: []const SurfaceMesh.Vertex,
     edge_weight: SurfaceMesh.EdgeData(f32),
     vertex_distance: *SurfaceMesh.VertexData(f32),
     vertex_source: *SurfaceMesh.VertexData(?SurfaceMesh.Vertex),
@@ -131,6 +158,29 @@ pub fn multiSourceDijkstraDistancesAndSources(
     // initialize all vertex distances to infinity and sources to null
     vertex_distance.data.fill(std.math.inf(f32));
     vertex_source.data.fill(null);
+
+    try updateMultiSourceDijkstraDistancesAndSources(
+        allocator,
+        sm,
+        source_vertices,
+        edge_weight,
+        vertex_distance,
+        vertex_source,
+    );
+}
+
+/// Incrementally update shortest distances and closest source vertices after adding `new_source_vertices`.
+/// Preserves existing values in `vertex_distance` and `vertex_source`, propagating updates only where a
+/// new source strictly improves the distance (leaving unaffected regions untouched).
+pub fn updateMultiSourceDijkstraDistancesAndSources(
+    allocator: std.mem.Allocator,
+    sm: *SurfaceMesh,
+    new_source_vertices: []const SurfaceMesh.Vertex,
+    edge_weight: SurfaceMesh.EdgeData(f32),
+    vertex_distance: *SurfaceMesh.VertexData(f32),
+    vertex_source: *SurfaceMesh.VertexData(?SurfaceMesh.Vertex),
+) !void {
+    if (new_source_vertices.len == 0) return;
 
     // Priority queue type for vertices of the SurfaceMesh, ordered by their distance from the closest source vertex
     const VertexInfo = struct {
@@ -149,8 +199,8 @@ pub fn multiSourceDijkstraDistancesAndSources(
     var queue: VertexQueue = .empty;
     defer queue.deinit(allocator);
 
-    // initialize the queue with the source vertices
-    for (source_vertices) |v| {
+    // initialize the queue with the new source vertices
+    for (new_source_vertices) |v| {
         vertex_distance.valuePtr(v).* = 0.0;
         vertex_source.valuePtr(v).* = v;
         try queue.push(allocator, .{ .vertex = v, .distance = 0.0 });

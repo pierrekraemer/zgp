@@ -270,7 +270,8 @@ Each file in [`src/models/surface/`](../../src/models/surface/) has a dedicated 
 - [ARAP Deformation](surface-mesh/arap.md) ([`arap.zig`](../../src/models/surface/arap.zig)) — As-Rigid-As-Possible surface deformation (extrinsic or intrinsic Delaunay).
 - [Direction Field](surface-mesh/direction-field.md) ([`direction_field.zig`](../../src/models/surface/direction_field.zig)) — Intrinsic smooth 1-direction tangent fields (connection Laplacian / bi-Laplacian + prefactored Schur complement) and 3D vector field singularity detection.
 
-### Sampling & Medial Axis
+### Sampling, Parameterization & Medial Axis
 - [Sampling](surface-mesh/sampling.md) ([`sampling.zig`](../../src/models/surface/sampling.zig)) — Uniform and Poisson-disk surface sampling to `PointCloud`.
+- [Overlapping Patch Parameterization](surface-mesh/parameterization.md) ([`SurfaceMeshParameterization.zig`](../../src/modules/SurfaceMeshParameterization.zig)) — Poisson-disk vertex sampling, dual Voronoi sample triangulation with intrinsic Delaunay & incremental repair, and 1-ring tangent UV lifting.
 - [SQEM](surface-mesh/sqem.md) ([`sqem.zig`](../../src/models/surface/sqem.zig)) — Per-vertex Spherical Quadric Error Metrics.
 - [Medial Axis](surface-mesh/medial-axis.md) ([`medial_axis.zig`](../../src/models/surface/medial_axis.zig)) — BVH shrinking balls and Variational Medial Axis Skeleton (VMAS).
