@@ -29,6 +29,7 @@ const intrinsic_triangulation = @import("../models/surface/intrinsic_triangulati
 const selection = @import("../models/surface/selection.zig");
 const IBO = @import("../rendering/IBO.zig");
 const mat = @import("../geometry/mat.zig");
+const eigen = @import("../geometry/eigen.zig");
 const PointSphere = @import("../rendering/shaders/point_sphere/PointSphere.zig");
 const color = @import("../utils/color.zig");
 const gl = @import("gl");
@@ -78,6 +79,8 @@ pub const ParameterizationData = struct {
 
     samples_connected: bool = false,
     uv_computed: bool = false,
+    face_shearing: ?SurfaceMesh.FaceData(f32) = null,
+    face_area_distortion: ?SurfaceMesh.FaceData(f32) = null,
     face_distortions: ?SurfaceMesh.FaceData(f32) = null,
 
     // we keep track of sampleID of samples for each underlying surfacemesh vertices to make easier later field computations
@@ -1068,31 +1071,82 @@ pub const ParameterizationData = struct {
         zgp_log.info("Patches parameterized in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
     }
 
+    const Distortion = struct {
+        shearing: f64 = 0,
+        area: f64 = 0,
+        total: f64 = 0,
+    };
+
+    fn patchDistortion(F: mat.Mat3d) Distortion {
+        // tr(F Fᵀ) is the sum of the squared column lengths.
+        const trace = vec.dot(F[0], F[0]) + vec.dot(F[1], F[1]) + vec.dot(F[2], F[2]);
+        const det = vec.dot(F[0], vec.cross(F[1], F[2]));
+        const root = std.math.cbrt(det);
+        return .{
+            .shearing = trace,
+            .area = det * det,
+            .total = @max(0.0, trace - 3.0 * root * root),
+        };
+    }
+
+    fn logDistortion(value: f64) f32 {
+        return @floatCast(@log10(@max(value, 1e-14)));
+    }
+
     fn computeTriangleDistortion(
         pd: *const ParameterizationData,
         vertex_position: SurfaceMesh.VertexData(Vec3f),
-        face_distortions: *SurfaceMesh.FaceData(f32),
     ) void {
         const sm = pd.surface_mesh;
+        var shearing = pd.face_shearing.?;
+        var area = pd.face_area_distortion.?;
+        var total = pd.face_distortions.?;
         var face_it = sm.faceIterator();
         while (face_it.next()) |face| {
-            const distortion = face_distortions.valuePtr(face);
             const d = pd.triangle_dart.value(face);
             const positions = [3]Vec3f{
                 vertex_position.value(sm.vertex(d)),
                 vertex_position.value(sm.vertex(sm.phi1(d))),
                 vertex_position.value(sm.vertex(sm.phi_1(d))),
             };
+            const edge_01 = vec.sub(positions[1], positions[0]);
+            const edge_02 = vec.sub(positions[2], positions[0]);
+            const normal = vec.normalized(vec.cross(edge_01, edge_02));
+            const X = mat.mat3fToMat3d(.{ edge_01, edge_02, normal });
+
+            var closest_distortion: Distortion = .{};
+            var closest_distance_sq = std.math.inf(f32);
             const triangle_uvs = pd.triangle_uvs.value(face);
             for (triangle_uvs.samples, triangle_uvs.uvs) |sample, uvs| {
                 if (sample == invalid_index) continue;
-                // TODO: Use positions and uvs to compute this patch's contribution to distortion.*.
-                _ = distortion;
-                _ = positions;
-                _ = uvs;
+
+                // Each patch is centered at its own UV origin.
+                const centroid = vec.mulScalar(vec.add(vec.add(uvs[0], uvs[1]), uvs[2]), 1.0 / 3.0);
+                const distance_sq = vec.dot(centroid, centroid);
+                if (distance_sq >= closest_distance_sq) continue;
+
+                var extended_uvs: [3]Vec3f = undefined;
+                for (uvs, &extended_uvs) |uv, *extended| {
+                    extended.* = .{ uv[0], uv[1], 0.0 };
+                }
+                const uv_edge_01 = vec.sub(extended_uvs[1], extended_uvs[0]);
+                const uv_edge_02 = vec.sub(extended_uvs[2], extended_uvs[0]);
+                const uv_normal: Vec3f = .{ 0.0, 0.0, 1.0 };
+                const U: mat.Mat3f = .{ uv_edge_01, uv_edge_02, uv_normal };
+
+                // Eq. (4): F maps the extended UV basis to the geometric basis.
+                const U_inv = eigen.computeInverse3d(mat.mat3fToMat3d(U)) orelse continue;
+                const F = mat.mul(X, U_inv);
+                closest_distance_sq = distance_sq;
+                closest_distortion = patchDistortion(F);
             }
+            shearing.valuePtr(face).* = logDistortion(closest_distortion.shearing);
+            area.valuePtr(face).* = logDistortion(closest_distortion.area);
+            total.valuePtr(face).* = logDistortion(closest_distortion.total);
         }
-        pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .face, f32, face_distortions.*);
+        for ([_]SurfaceMesh.FaceData(f32){ shearing, area, total }) |data| {
+            pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .face, f32, data);
+        }
         pd.app_ctx.view.requestRedraw();
     }
 
@@ -1701,29 +1755,42 @@ pub fn rightPanel(m: *Module) void {
     }
     {
         c.ImGui_SeparatorText("Triangle distortion");
-        c.ImGui_Text("Face distortion data (to write)");
-        c.ImGui_PushID("FaceDistortionData");
-        switch (imgui_utils.surfaceMeshCellDataComboBox(sm, .face, f32, pd.face_distortions)) {
-            .unchanged => {},
-            .cleared => pd.face_distortions = null,
-            .changed => |data| pd.face_distortions = data,
-        }
-        c.ImGui_PopID();
-        if (c.ImGui_ButtonEx(c.ICON_FA_DATABASE ++ " Create distortion data", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
-            const data, const created = sm.getOrAddData(.face, f32, "face_distortions") catch |err| {
-                zgp_log.err("Error creating face distortion data: {}", .{err});
-                return;
-            };
-            if (created) {
-                data.data.fill(0.0);
-                sm_store.surfaceMeshDataUpdated(sm, .face, f32, data);
+        const outputs = [_]struct { label: [:0]const u8, name: [:0]const u8, target: *?SurfaceMesh.FaceData(f32) }{
+            .{ .label = "Shearing (log10)", .name = "face_shearing", .target = &pd.face_shearing },
+            .{ .label = "Area distortion (log10)", .name = "face_area_distortion", .target = &pd.face_area_distortion },
+            .{ .label = "Total distortion (log10)", .name = "face_distortions", .target = &pd.face_distortions },
+        };
+        for (outputs) |output| {
+            c.ImGui_Text("%s", output.label.ptr);
+            c.ImGui_PushID(output.name.ptr);
+            switch (imgui_utils.surfaceMeshCellDataComboBox(sm, .face, f32, output.target.*)) {
+                .unchanged => {},
+                .cleared => output.target.* = null,
+                .changed => |data| output.target.* = data,
             }
-            pd.face_distortions = data;
+            c.ImGui_PopID();
         }
-        const disabled = !pd.uv_computed or info.std_datas.vertex_position == null or pd.face_distortions == null;
+        if (c.ImGui_ButtonEx(c.ICON_FA_DATABASE ++ " Create distortion data", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
+            for (outputs) |output| {
+                const data, const created = sm.getOrAddData(.face, f32, output.name) catch |err| {
+                    zgp_log.err("Error creating {s}: {}", .{ output.name, err });
+                    return;
+                };
+                if (created) {
+                    data.data.fill(0.0);
+                    sm_store.surfaceMeshDataUpdated(sm, .face, f32, data);
+                }
+                output.target.* = data;
+            }
+        }
+        const missing = pd.face_shearing == null or pd.face_area_distortion == null or pd.face_distortions == null;
+        const duplicate = !missing and (pd.face_shearing.?.gen() == pd.face_area_distortion.?.gen() or
+            pd.face_shearing.?.gen() == pd.face_distortions.?.gen() or pd.face_area_distortion.?.gen() == pd.face_distortions.?.gen());
+        if (duplicate) c.ImGui_Text("Select three distinct face attributes.");
+        const disabled = !pd.uv_computed or info.std_datas.vertex_position == null or missing or duplicate;
         if (disabled) c.ImGui_BeginDisabled(true);
         if (c.ImGui_ButtonEx("Compute per-triangle distortion", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
-            pd.computeTriangleDistortion(info.std_datas.vertex_position.?, &pd.face_distortions.?);
+            pd.computeTriangleDistortion(info.std_datas.vertex_position.?);
         }
         if (disabled) c.ImGui_EndDisabled();
     }
