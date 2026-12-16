@@ -21,4 +21,4 @@ Represents an arbitrary intrinsic location on a `SurfaceMesh` relative to a refe
 ## Notes & Assumptions
 
 - Assumes triangular faces for `.face` interpolation.
-- Reading face data from a `.vertex` or `.edge` point selects an incident interior face via `orbitNonBoundaryDart`.
+- Reading face data from a `.vertex` or `.edge` point selects an incident interior face in $O(1)$ via the cell's non-boundary representative dart (`sm.dart(sm.vertex(v))` / `sm.dart(sm.edge(e.dart))`).

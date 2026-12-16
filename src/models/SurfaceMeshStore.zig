@@ -49,34 +49,16 @@ pub const Primitive = enum {
     boundaries,
 };
 
-const LazyIBO = struct {
-    ibo: ?IBO = null,
-    dirty: bool = true,
-
-    pub fn deinit(self: *LazyIBO) void {
-        if (self.ibo) |*ibo| {
-            ibo.deinit();
-        }
-        self.ibo = null;
-        self.dirty = true;
-    }
-};
-
-/// This struct holds information related to a SurfaceMesh, including:
-/// - standard datas,
-/// - BVH,
-/// - primitive IBOs (for rendering).
-/// The SurfaceMeshInfo associated with a SurfaceMesh is accessible via the surfaceMeshInfo function.
 const SurfaceMeshInfo = struct {
     std_datas: SurfaceMeshStdDatas = .{},
 
     bvh: bvh.TrianglesBVH = .{},
     bvh_last_update: ?std.Io.Timestamp = null,
 
-    points_ibo: LazyIBO = .{},
-    lines_ibo: LazyIBO = .{},
-    triangles_ibo: LazyIBO = .{},
-    boundaries_ibo: LazyIBO = .{},
+    points_ibo: IBO.Lazy = .{},
+    lines_ibo: IBO.Lazy = .{},
+    triangles_ibo: IBO.Lazy = .{},
+    boundaries_ibo: IBO.Lazy = .{},
 
     pub fn deinit(smi: *SurfaceMeshInfo) void {
         smi.bvh.deinit();
@@ -98,13 +80,13 @@ surface_meshes_info: std.AutoHashMapUnmanaged(*const SurfaceMesh, SurfaceMeshInf
 selected_model: *ModelSelection = undefined, // set in AppContext wireUp
 
 // each DataGen can be associated with a VBO
-// once a VBO has been requested for a Data (in dataVBO function) it is stored in this map
-// and updated upon calls to surfaceMeshDataUpdated function
-data_vbo: std.AutoHashMapUnmanaged(*const DataGen, VBO),
+// once a VBO has been requested for a Data (in dataVBO function) it is stored in this map,
+// marked dirty upon calls to surfaceMeshDataUpdated, and lazily filled on the next syncDataVBO call
+data_vbo: std.AutoHashMapUnmanaged(*const DataGen, VBO.Lazy),
 // each CellSet can be associated with an IBO
 // once an IBO has been requested for a CellSet (in cellSetIBO function) it is stored in this map,
 // marked dirty upon calls to surfaceMeshCellSetUpdated, and lazily filled on the next cellSetIBO call
-cell_set_ibo: std.AutoHashMapUnmanaged(*const SurfaceMesh.CellSetGen, LazyIBO),
+cell_set_ibo: std.AutoHashMapUnmanaged(*const SurfaceMesh.CellSetGen, IBO.Lazy),
 // stores the last update time for each DataGen
 // updated upon calls to surfaceMeshDataUpdated
 data_last_update: std.AutoHashMapUnmanaged(*const DataGen, std.Io.Timestamp),
@@ -257,10 +239,9 @@ pub fn surfaceMeshDataUpdated(
     comptime T: type,
     data: SurfaceMesh.CellData(cell_type, T),
 ) void {
-    // if it exists, update the VBO with the data
-    const maybe_vbo = sms.data_vbo.getPtr(data.gen());
-    if (maybe_vbo) |vbo| {
-        vbo.fillFrom(T, data.data.storage.items);
+    // if a VBO exists for this Data, mark it dirty so it is lazily filled on next render
+    if (sms.data_vbo.getPtr(data.gen())) |lazy_vbo| {
+        lazy_vbo.dirty = true;
     }
 
     // update the last known data update time
@@ -351,19 +332,27 @@ pub fn surfaceMeshCellSetUpdated(
 
 pub fn dataVBO(
     sms: *SurfaceMeshStore,
-    comptime cell_type: SurfaceMesh.CellType,
-    comptime T: type,
-    data: SurfaceMesh.CellData(cell_type, T),
+    data_gen: *const DataGen,
 ) VBO {
-    const vbo = sms.data_vbo.getOrPut(sms.allocator, data.gen()) catch |err| {
+    const entry = sms.data_vbo.getOrPut(sms.allocator, data_gen) catch |err| {
         zgp_log.err("Failed to get or add VBO in the registry: {}", .{err});
         return VBO.init(); // return a dummy VBO
     };
-    if (!vbo.found_existing) {
-        vbo.value_ptr.* = VBO.init();
-        vbo.value_ptr.fillFrom(T, data.data.storage.items); // on VBO creation, fill it with the data
+    if (!entry.found_existing) {
+        entry.value_ptr.* = .init();
     }
-    return vbo.value_ptr.*;
+    return entry.value_ptr.vbo;
+}
+
+pub fn syncDataVBO(
+    sms: *SurfaceMeshStore,
+    comptime cell_type: SurfaceMesh.CellType,
+    comptime T: type,
+    data: SurfaceMesh.CellData(cell_type, T),
+) void {
+    if (sms.data_vbo.getPtr(data.gen())) |lazy_vbo| {
+        lazy_vbo.syncFrom(T, data.data.storage.items);
+    }
 }
 
 pub fn primitiveIBO(

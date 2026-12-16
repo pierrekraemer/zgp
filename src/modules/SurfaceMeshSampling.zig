@@ -344,9 +344,9 @@ pub fn rightPanel(m: *Module) void {
                 defer c.ImGui_EndCombo();
                 const transform_enum = @typeInfo(sampling.AvoidanceTransform).@"enum";
                 inline for (transform_enum.field_names, transform_enum.field_values) |field_name, field_value| {
-                    const is_selected = @intFromEnum(UiData.avoidance_transform) == field_value;
+                    const is_selected = @backingInt(UiData.avoidance_transform) == field_value;
                     if (c.ImGui_SelectableEx(field_name, is_selected, 0, c.ImVec2{ .x = 0, .y = 0 })) {
-                        UiData.avoidance_transform = @enumFromInt(field_value);
+                        UiData.avoidance_transform = @fromBackingInt(@intCast(field_value));
                     }
                     if (is_selected) {
                         c.ImGui_SetItemDefaultFocus();
@@ -403,7 +403,7 @@ pub fn rightPanel(m: *Module) void {
             imgui_utils.tooltip(
                 \\ Requires:
                 \\ - an already sampled PointCloud or a name
-                \\ - a BVH
+                \\ - BVH
                 \\ Following data should be available:
                 \\ - std vertex_position
                 \\ - std face_normal

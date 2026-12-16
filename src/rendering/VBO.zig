@@ -41,3 +41,25 @@ pub fn fillFrom(v: *VBO, comptime T: type, data: []const T) void {
         v.allocated_bytes = byte_size;
     }
 }
+
+pub const Lazy = struct {
+    vbo: VBO,
+    dirty: bool = true,
+
+    pub fn init() Lazy {
+        return .{ .vbo = .init() };
+    }
+
+    pub fn deinit(self: *Lazy) void {
+        self.vbo.deinit();
+        self.dirty = true;
+    }
+
+    pub fn syncFrom(self: *Lazy, comptime T: type, data: []const T) void {
+        const required_bytes = data.len * @sizeOf(T);
+        if (required_bytes > 0 and (self.dirty or required_bytes > self.vbo.allocated_bytes)) {
+            self.vbo.fillFrom(T, data);
+            self.dirty = false;
+        }
+    }
+};

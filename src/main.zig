@@ -167,3 +167,9 @@ const ErrorStore = struct {
         return es.err;
     }
 };
+
+test {
+    _ = @import("models/surface/parameterization.zig");
+    _ = @import("models/surface/intrinsic_triangulation.zig");
+    _ = @import("models/surface/sampling.zig");
+}

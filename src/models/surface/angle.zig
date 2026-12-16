@@ -104,10 +104,10 @@ pub fn edgeDihedralAngle(
     vertex_position: SurfaceMesh.VertexData(Vec3f),
     face_normal: SurfaceMesh.FaceData(Vec3f),
 ) f32 {
-    const d = sm.dart(edge);
-    if (sm.isOrbitIncidentToBoundary(d, .edge)) {
+    if (sm.isBoundaryEdge(edge)) {
         return 0.0; // Dihedral angle is not defined for boundary edges
     }
+    const d = sm.dart(edge);
     const d2 = sm.phi2(d);
     const n1 = face_normal.value(sm.face(d));
     const n2 = face_normal.value(sm.face(d2));

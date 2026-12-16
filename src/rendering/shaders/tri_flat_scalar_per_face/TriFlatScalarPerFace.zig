@@ -86,8 +86,8 @@ pub const Parameters = struct {
     projection_matrix: [16]f32 = undefined,
     ambiant_color: [4]f32 = .{ 0.1, 0.1, 0.1, 1 },
     light_position: [3]f32 = .{ 10, 0, 100 },
-    min_value: f32 = 0.0,
-    max_value: f32 = 1.0,
+    min_value: f32 = std.math.floatMax(f32),
+    max_value: f32 = -std.math.floatMax(f32),
     dim_backfaces: bool = true,
 
     pub fn init() Parameters {
@@ -142,12 +142,11 @@ pub const Parameters = struct {
             gl.BindTexture(gl.TEXTURE_BUFFER, 0);
         }
 
-        if (p.face_scalar_buffer) |face_scalar_buffer| {
-            gl.ActiveTexture(gl.TEXTURE0 + @as(c_uint, @intCast(p.face_scalar_buffer_texture_unit)));
-            gl.BindTexture(gl.TEXTURE_BUFFER, p.face_scalar_buffer_texture.index);
-            gl.TexBuffer(gl.TEXTURE_BUFFER, gl.R32F, face_scalar_buffer.index);
-            gl.Uniform1i(p.shader.face_scalar_buffer_uniform, p.face_scalar_buffer_texture_unit);
-        }
+        assert(p.face_scalar_buffer != null);
+        gl.ActiveTexture(gl.TEXTURE0 + @as(c_uint, @intCast(p.face_scalar_buffer_texture_unit)));
+        gl.BindTexture(gl.TEXTURE_BUFFER, p.face_scalar_buffer_texture.index);
+        gl.TexBuffer(gl.TEXTURE_BUFFER, gl.R32F, p.face_scalar_buffer.?.index);
+        gl.Uniform1i(p.shader.face_scalar_buffer_uniform, p.face_scalar_buffer_texture_unit);
         defer {
             gl.ActiveTexture(gl.TEXTURE0 + @as(c_uint, @intCast(p.face_scalar_buffer_texture_unit)));
             gl.BindTexture(gl.TEXTURE_BUFFER, 0);

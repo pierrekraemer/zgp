@@ -120,7 +120,7 @@ pub fn pointCloudStdDataChanged(m: *Module, point_cloud: *PointCloud, std_data: 
     switch (std_data) {
         .position => |maybe_position| {
             if (maybe_position) |position| {
-                const position_vbo = vpvr.app_ctx.point_cloud_store.dataVBO(Vec3f, position);
+                const position_vbo = vpvr.app_ctx.point_cloud_store.dataVBO(position.gen());
                 p.point_vector_shader_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
             } else {
                 p.point_vector_shader_parameters.unsetVertexAttribArray(.position);
@@ -160,7 +160,7 @@ pub fn surfaceMeshStdDataChanged(
     switch (std_data) {
         .vertex_position => |maybe_vertex_position| {
             if (maybe_vertex_position) |vertex_position| {
-                const position_vbo = vpvr.app_ctx.surface_mesh_store.dataVBO(.vertex, Vec3f, vertex_position);
+                const position_vbo = vpvr.app_ctx.surface_mesh_store.dataVBO(vertex_position.gen());
                 p.point_vector_shader_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
             } else {
                 p.point_vector_shader_parameters.unsetVertexAttribArray(.position);
@@ -178,7 +178,7 @@ fn setPointCloudVectorData(
     const p = vpvr.point_cloud_parameters.getPtr(point_cloud) orelse return;
     p.vertex_vector.point_cloud = vertex_vector;
     if (p.vertex_vector.point_cloud) |v| {
-        const vector_vbo = vpvr.app_ctx.point_cloud_store.dataVBO(Vec3f, v);
+        const vector_vbo = vpvr.app_ctx.point_cloud_store.dataVBO(v.gen());
         p.point_vector_shader_parameters.setVertexAttribArray(.vector, vector_vbo, 0, 0);
     } else {
         p.point_vector_shader_parameters.unsetVertexAttribArray(.vector);
@@ -194,7 +194,7 @@ fn setSurfaceMeshVectorData(
     const p = vpvr.surface_mesh_parameters.getPtr(surface_mesh) orelse return;
     p.vertex_vector.surface_mesh = vertex_vector;
     if (p.vertex_vector.surface_mesh) |v| {
-        const vector_vbo = vpvr.app_ctx.surface_mesh_store.dataVBO(.vertex, Vec3f, v);
+        const vector_vbo = vpvr.app_ctx.surface_mesh_store.dataVBO(v.gen());
         p.point_vector_shader_parameters.setVertexAttribArray(.vector, vector_vbo, 0, 0);
     } else {
         p.point_vector_shader_parameters.unsetVertexAttribArray(.vector);
@@ -213,12 +213,15 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
         const p = vpvr.point_cloud_parameters.getPtr(pc).?;
         if (p.vertex_vector.point_cloud == null) continue;
         const info = vpvr.app_ctx.point_cloud_store.pointCloudInfo(pc);
+        const pos = info.std_datas.position orelse continue;
+        vpvr.app_ctx.point_cloud_store.syncDataVBO(Vec3f, pos);
+        vpvr.app_ctx.point_cloud_store.syncDataVBO(Vec3f, p.vertex_vector.point_cloud.?);
 
         gl.Enable(gl.CULL_FACE);
         gl.CullFace(gl.BACK);
         p.point_vector_shader_parameters.model_view_matrix = @bitCast(view_matrix);
         p.point_vector_shader_parameters.projection_matrix = @bitCast(projection_matrix);
-        p.point_vector_shader_parameters.draw(info.points_ibo);
+        p.point_vector_shader_parameters.draw(vpvr.app_ctx.point_cloud_store.primitiveIBO(pc, .points));
         gl.Disable(gl.CULL_FACE);
     }
 
@@ -227,6 +230,10 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
         const sm = entry.value_ptr.*;
         const p = vpvr.surface_mesh_parameters.getPtr(sm).?;
         if (p.vertex_vector.surface_mesh == null) continue;
+        const info = vpvr.app_ctx.surface_mesh_store.surfaceMeshInfo(sm);
+        const pos = info.std_datas.vertex_position orelse continue;
+        vpvr.app_ctx.surface_mesh_store.syncDataVBO(.vertex, Vec3f, pos);
+        vpvr.app_ctx.surface_mesh_store.syncDataVBO(.vertex, Vec3f, p.vertex_vector.surface_mesh.?);
 
         gl.Enable(gl.CULL_FACE);
         gl.CullFace(gl.BACK);

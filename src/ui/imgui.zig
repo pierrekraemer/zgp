@@ -134,6 +134,28 @@ pub fn tooltip(text: []const u8) void {
     }
 }
 
+fn formatScalar(buf: []u8, value: f32) []const u8 {
+    const abs = @abs(value);
+    if (abs != 0.0 and (abs < 1e-3 or abs >= 1e4)) {
+        return std.fmt.bufPrint(buf, "{e:.3}", .{value}) catch "?";
+    }
+    return std.fmt.bufPrint(buf, "{d:.4}", .{value}) catch "?";
+}
+
+pub fn scalarRangeText(min: f32, max: f32) void {
+    if (min > max) {
+        c.ImGui_TextDisabled("Range: no finite values");
+        return;
+    }
+    var min_buf: [32]u8 = undefined;
+    var max_buf: [32]u8 = undefined;
+    var buf: [96]u8 = undefined;
+    const min_str = formatScalar(&min_buf, min);
+    const max_str = formatScalar(&max_buf, max);
+    const text = std.fmt.bufPrintSentinel(&buf, "Range: [{s}, {s}]", .{ min_str, max_str }, 0) catch return;
+    c.ImGui_TextDisabled(text.ptr);
+}
+
 // pub fn addDataButton(
 //     id: []const u8,
 //     button_text: []const u8,

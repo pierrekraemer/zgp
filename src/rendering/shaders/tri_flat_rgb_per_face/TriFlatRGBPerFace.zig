@@ -134,12 +134,11 @@ pub const Parameters = struct {
             gl.BindTexture(gl.TEXTURE_BUFFER, 0);
         }
 
-        if (p.face_rgb_buffer) |face_rgb_buffer| {
-            gl.ActiveTexture(gl.TEXTURE0 + @as(c_uint, @intCast(p.face_rgb_buffer_texture_unit)));
-            gl.BindTexture(gl.TEXTURE_BUFFER, p.face_rgb_buffer_texture.index);
-            gl.TexBuffer(gl.TEXTURE_BUFFER, gl.RGB32F, face_rgb_buffer.index);
-            gl.Uniform1i(p.shader.face_rgb_buffer_uniform, p.face_rgb_buffer_texture_unit);
-        }
+        assert(p.face_rgb_buffer != null);
+        gl.ActiveTexture(gl.TEXTURE0 + @as(c_uint, @intCast(p.face_rgb_buffer_texture_unit)));
+        gl.BindTexture(gl.TEXTURE_BUFFER, p.face_rgb_buffer_texture.index);
+        gl.TexBuffer(gl.TEXTURE_BUFFER, gl.RGB32F, p.face_rgb_buffer.?.index);
+        gl.Uniform1i(p.shader.face_rgb_buffer_uniform, p.face_rgb_buffer_texture_unit);
         defer {
             gl.ActiveTexture(gl.TEXTURE0 + @as(c_uint, @intCast(p.face_rgb_buffer_texture_unit)));
             gl.BindTexture(gl.TEXTURE_BUFFER, 0);

@@ -22,7 +22,10 @@
 //! to the interior border darts. This ensures every dart has a distinct phi2-opposite
 //! and keeps orbit traversals uniform. Boundary darts are associated with valid vertex
 //! and edge cells, but boundary faces are not indexed in `face_data` (their darts have
-//! `face.index == invalid_index`). Cell representative darts are never boundary darts.
+//! `face.index == invalid_index`). Cell representative darts are never boundary darts;
+//! furthermore, for any boundary vertex, its representative dart (`vertex_dart`) is always
+//! its CW-most interior dart (whose `phi2`-opposite is the incoming boundary dart), making
+//! `isBoundaryVertex` and `isOrbitIncidentToBoundary(..., .vertex)` O(1) without extra storage.
 //! Note that dart, halfedge, corner, and vertex/edge orbit iterators all yield boundary
 //! darts, so callers must check `isBoundaryDart(d)` whenever an interior dart is required
 //! (e.g. before accessing `face(d)`).
@@ -906,23 +909,30 @@ pub fn setBoundaryDart(sm: *SurfaceMesh, d: Dart, is_boundary: bool) void {
     sm.dart_props.valuePtr(d).*.boundary = is_boundary;
 }
 
+/// Return true if the given vertex is incident to a boundary face (O(1)).
+/// Relies on the invariant that a boundary vertex's representative dart is its CW-most interior dart
+/// (whose phi2-opposite is the incoming boundary dart).
+pub fn isBoundaryVertex(sm: *const SurfaceMesh, v: Vertex) bool {
+    const d = sm.dart(v);
+    assert(d != invalid_index);
+    return sm.isBoundaryDart(sm.phi2(d));
+}
+
+/// Return true if the given edge is incident to a boundary face (O(1)).
+/// Relies on the invariant that an edge's representative dart is never a boundary dart.
+pub fn isBoundaryEdge(sm: *const SurfaceMesh, e: Edge) bool {
+    const d = sm.dart(e);
+    assert(d != invalid_index);
+    return sm.isBoundaryDart(sm.phi2(d));
+}
+
 /// Return true if the orbit of the given dart is incident to a boundary face, false otherwise.
 pub fn isOrbitIncidentToBoundary(sm: *const SurfaceMesh, d: Dart, comptime cell_type: CellType) bool {
     return switch (cell_type) {
-        // a vertex is incident to a boundary face if one of its darts is part of a boundary face
-        .vertex => blk: {
-            var dart_it = sm.orbitDartIterator(d, cell_type);
-            while (dart_it.next()) |dd| {
-                if (sm.isBoundaryDart(dd)) {
-                    break :blk true;
-                }
-            }
-            break :blk false;
-        },
+        // O(1) check using the boundary vertex CW-most representative dart invariant
+        .vertex => sm.isBoundaryVertex(sm.vertex(d)),
         // an edge is incident to a boundary face if one of its 2 darts is part of a boundary face
-        .edge => blk: {
-            break :blk sm.isBoundaryDart(d) or sm.isBoundaryDart(sm.phi2(d));
-        },
+        .edge => sm.isBoundaryDart(d) or sm.isBoundaryDart(sm.phi2(d)),
         else => unreachable,
     };
 }
@@ -994,7 +1004,8 @@ fn setCellDart(sm: *SurfaceMesh, c: anytype, d: Dart) void {
 /// Iterate over the orbits of the given CellType and associate them with a cell if they do not already have one.
 /// If part of the darts of an orbit already have a cell, this cell is assigned to all the darts of the orbit.
 /// Boundary faces are not associated with a cell.
-/// Representative darts of the cells are set along the way (only non-boundary darts are chosen as representative).
+/// Representative darts of the cells are set along the way (only non-boundary darts are chosen as representative,
+/// and for boundary vertices the CW-most interior dart is selected).
 pub fn initCells(sm: *SurfaceMesh, comptime cell_type: CellType) !void {
     assert(cell_type == .vertex or cell_type == .edge or cell_type == .face);
     var dm: DartMarker = try .init(sm);
@@ -1020,13 +1031,18 @@ pub fn initCells(sm: *SurfaceMesh, comptime cell_type: CellType) !void {
             c = try sm.addCell(cell_type);
         }
         // associate all the darts of the orbit with the cell and mark them along the way
+        // for a boundary vertex, select the CW-most interior dart (phi2(phi_1(bd))) as its representative dart
+        var rep_dart = d;
         dart_it.reset();
         while (dart_it.next()) |cd| {
             sm.setDartCell(cd, c);
             dm.mark(cd);
+            if (cell_type == .vertex and sm.isBoundaryDart(cd)) {
+                rep_dart = sm.phi2(sm.phi_1(cd));
+            }
         }
-        // set the representative dart of the cell to the first encountered (non-boundary) dart of the cell
-        sm.setCellDart(c, d);
+        // set the representative dart of the cell
+        sm.setCellDart(c, rep_dart);
     }
 }
 
@@ -1070,10 +1086,7 @@ pub fn degree(sm: *const SurfaceMesh, c: anytype) u32 {
             assert(sm.vertex_data.isActiveIndex(c.index));
             break :blk sm.vertex_data.nb_refs.value(c.index);
         },
-        .edge => blk: {
-            const d = sm.dart(c);
-            break :blk if (sm.isBoundaryDart(d) or sm.isBoundaryDart(sm.phi2(d))) 1 else 2;
-        },
+        .edge => if (sm.isBoundaryEdge(c)) 1 else 2,
         else => unreachable,
     };
 }
@@ -1183,6 +1196,13 @@ pub fn checkIntegrity(sm: *SurfaceMesh) !bool {
                 d_marker.mark(cd); // mark darts of the orbit on the way
                 if (cd == c_dart) {
                     found_c_dart = true;
+                }
+                if (cell_type == .vertex and sm.isBoundaryDart(cd)) {
+                    const expected_cw_dart = sm.phi2(sm.phi_1(cd));
+                    if (c_dart != expected_cw_dart) {
+                        zgp_log.warn("Representative dart {d} for boundary vertex {d} is not its CW-most interior dart {d}", .{ c_dart, c.index, expected_cw_dart });
+                        ok = false;
+                    }
                 }
                 const cd_cell = sm.cell(cd, cell_type);
                 if (cd_cell.index != c.index) {
@@ -1365,7 +1385,15 @@ pub fn closeHoleWithUmbrella(sm: *SurfaceMesh, d: Dart) !Vertex {
         const hv = sm.vertex(sm.phi1(sm.phi2(d1)));
         sm.setDartCell(d1, hv);
         sm.setDartCell(sm.phi2(cvd), hv);
-        sm.setCellDart(hv, d1); // set the representative dart of the hole vertex
+        // Preserve a surviving CW-most interior dart on boundary hole vertices; otherwise update to d1.
+        const old_hv_dart = sm.dart(hv);
+        if (sm.isBoundaryDart(sm.phi2(d1)) or
+            !sm.dart_data.isActiveIndex(old_hv_dart) or
+            sm.vertex(old_hv_dart).index != hv.index or
+            !sm.isBoundaryDart(sm.phi2(old_hv_dart)))
+        {
+            sm.setCellDart(hv, d1);
+        }
 
         // hole & umbrella edges
         const he = sm.edge(sm.phi2(d1));
@@ -1503,9 +1531,16 @@ pub fn flipEdge(sm: *SurfaceMesh, e: Edge) void {
     sm.setDartCell(d, sm.vertex(sm.phi1(dd)));
     sm.setDartCell(dd, sm.vertex(sm.phi1(d)));
     // dart d left the vertex of dd1 and dart dd left the vertex of d1
-    // as they may have been their representative darts, we need to update the representative darts of these vertices
-    sm.setCellDart(sm.vertex(dd1), dd1); // set the representative dart of the vertex of dd1
-    sm.setCellDart(sm.vertex(d1), d1); // set the representative dart of the vertex of d1
+    // as they may have been their representative darts (only for interior vertices, since e is not a boundary edge),
+    // update the representative dart only when the moved dart was the representative dart
+    const v_dd1 = sm.vertex(dd1);
+    if (sm.dart(v_dd1) == d) {
+        sm.setCellDart(v_dd1, dd1);
+    }
+    const v_d1 = sm.vertex(d1);
+    if (sm.dart(v_d1) == dd) {
+        sm.setCellDart(v_d1, d1);
+    }
 
     // Edge cells
     // no new edges are created & no existing edges are modified
@@ -1530,7 +1565,7 @@ pub fn canFlipEdge(sm: *SurfaceMesh, e: Edge) bool {
     const dd = sm.phi2(d);
 
     // condition 1: do not flip boundary edges
-    if (sm.isOrbitIncidentToBoundary(d, .edge)) {
+    if (sm.isBoundaryEdge(e)) {
         return false;
     }
 
@@ -1564,9 +1599,16 @@ pub fn unflipEdge(sm: *SurfaceMesh, e: Edge) void {
     sm.setDartCell(d, sm.vertex(sm.phi1(dd)));
     sm.setDartCell(dd, sm.vertex(sm.phi1(d)));
     // dart d left the vertex of dd1 and dart dd left the vertex of d1
-    // as they may have been their representative darts, we need to update the representative darts of these vertices
-    sm.setCellDart(sm.vertex(dd1), dd1); // set the representative dart of the vertex of dd1
-    sm.setCellDart(sm.vertex(d1), d1); // set the representative dart of the vertex of d1
+    // as they may have been their representative darts (only for interior vertices, since e is not a boundary edge),
+    // update the representative dart only when the moved dart was the representative dart
+    const v_dd1 = sm.vertex(dd1);
+    if (sm.dart(v_dd1) == d) {
+        sm.setCellDart(v_dd1, dd1);
+    }
+    const v_d1 = sm.vertex(d1);
+    if (sm.dart(v_d1) == dd) {
+        sm.setCellDart(v_d1, d1);
+    }
 
     // Edge cells
     // no new edges are created & no existing edges are modified
@@ -1591,7 +1633,7 @@ pub fn canUnflipEdge(sm: *SurfaceMesh, e: Edge) bool {
     const dd = sm.phi2(d);
 
     // condition 1: do not flip boundary edges
-    if (sm.isOrbitIncidentToBoundary(d, .edge)) {
+    if (sm.isBoundaryEdge(e)) {
         return false;
     }
 
@@ -1667,15 +1709,30 @@ pub fn collapseEdge(sm: *SurfaceMesh, e: Edge) Vertex {
     // - d1 (vertex of dd) if the face of d has not been removed
     // - d_12 (vertex of d) otherwise
     const vd = if (remove_d_face) d_12 else d1;
-    sm.setOrbitCell(vd, v);
-    sm.setCellDart(v, sm.orbitNonBoundaryDart(vd, .vertex));
+    var v_rep: Dart = invalid_index;
+    var v_it = sm.vertexDartIterator(vd);
+    while (v_it.next()) |cd| {
+        sm.setDartCell(cd, v);
+        if (sm.isBoundaryDart(cd)) {
+            v_rep = sm.phi2(sm.phi_1(cd));
+        } else if (v_rep == invalid_index) {
+            v_rep = cd;
+        }
+    }
+    sm.setCellDart(v, v_rep);
     sm.vertex_data.unrefIndex(v.index); // release the temporary reference (the resulting vertex has darts)
     // the third vertex of a removed face lost a dart (that may have been its representative dart)
     if (remove_d_face) {
-        sm.setCellDart(sm.vertex(d12), sm.orbitNonBoundaryDart(d12, .vertex));
+        const v3 = sm.vertex(d12);
+        if (sm.isBoundaryDart(d_12) or sm.dart(v3) == d_1) {
+            sm.setCellDart(v3, d12);
+        }
     }
     if (remove_dd_face) {
-        sm.setCellDart(sm.vertex(dd12), sm.orbitNonBoundaryDart(dd12, .vertex));
+        const v3 = sm.vertex(dd12);
+        if (sm.isBoundaryDart(dd_12) or sm.dart(v3) == dd_1) {
+            sm.setCellDart(v3, dd12);
+        }
     }
 
     // Edge cells
@@ -1749,8 +1806,8 @@ pub fn canCollapseEdge(sm: *const SurfaceMesh, e: Edge) bool {
     }
 
     // condition 3: avoid collapsing incident boundary vertices of a non-boundary edge
-    if (!sm.isOrbitIncidentToBoundary(d, .edge)) {
-        if (sm.isOrbitIncidentToBoundary(d, .vertex) and sm.isOrbitIncidentToBoundary(dd, .vertex)) {
+    if (!sm.isBoundaryEdge(e)) {
+        if (sm.isBoundaryVertex(sm.vertex(d)) and sm.isBoundaryVertex(sm.vertex(dd))) {
             return false;
         }
     }
@@ -1855,19 +1912,23 @@ pub fn removeVertex(sm: *SurfaceMesh, v: Vertex) !void {
     defer darts.deinit(sm.allocator);
     var dart_it = sm.vertexDartIterator(d);
     while (dart_it.next()) |it| {
-        try darts.appendSlice(sm.allocator, &.{ it, sm.phi2(it) });
-        sm.phi1Sew(it, sm.phi_1(sm.phi2(it)));
+        const it2 = sm.phi2(it);
+        // If the neighbor vertex's representative dart was the removed dart it2, replace it with the
+        // surviving dart phi1(it). Boundary neighbors never have it2 as their CW-most interior dart
+        // (since v is an interior vertex), so their representative dart is preserved untouched.
+        const u = sm.vertex(it2);
+        if (sm.dart(u) == it2) {
+            sm.setCellDart(u, sm.phi1(it));
+        }
+        try darts.appendSlice(sm.allocator, &.{ it, it2 });
+        sm.phi1Sew(it, sm.phi_1(it2));
     }
     for (darts.items) |vd| {
         sm.removeDart(vd);
     }
 
     // Vertex cells
-    // the representative dart of the vertices of the resulting face must be updated, as they may have been removed
-    var face_it = sm.faceDartIterator(d1);
-    while (face_it.next()) |fd| {
-        sm.setCellDart(sm.vertex(fd), fd);
-    }
+    // neighbor representative darts were already updated above if needed
 
     // Edge cells
     // edges incident to the removed vertex have been entirely removed

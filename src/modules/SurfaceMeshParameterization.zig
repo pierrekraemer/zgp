@@ -25,6 +25,7 @@ const geometry_utils = @import("../geometry/utils.zig");
 const sampling = @import("../models/surface/sampling.zig");
 const distance = @import("../models/surface/distance.zig");
 const intrinsic_triangulation = @import("../models/surface/intrinsic_triangulation.zig");
+const parameterization = @import("../models/surface/parameterization.zig");
 
 const ParameterizationData = struct {
     app_ctx: *AppContext,
@@ -37,7 +38,7 @@ const ParameterizationData = struct {
     it_ctx: ?intrinsic_triangulation.ITContext = null,
 
     // samples are SurfacePoints that lie on the underlying SurfaceMesh (snapped to vertices, for now)
-    // each sample gives rise to a local parameterization patch
+    // each sample gives rise to a local parameterization patch, in the 1-ring of the triangulation of the samples
     samples: ?*PointCloud = null,
     sample_surface_point: PointCloud.PointData(SurfacePoint) = undefined, // for each sample, the corresponding SurfacePoint on the underlying SurfaceMesh
     sample_position: PointCloud.PointData(Vec3f) = undefined, // optional, only useful for inspection of the samples
@@ -46,15 +47,15 @@ const ParameterizationData = struct {
     // the samples SurfaceMesh is a triangulation of the samples
     // it is computed as the dual of the discrete geodesic Voronoi diagram of the samples, computed on the Delaunay intrinsic triangulation of the underlying SurfaceMesh
     // each vertex of the samples SurfaceMesh corresponds to a sample
-    // each edge of the samples SurfaceMesh is associated with a shortest edge path on the underlying SurfaceMesh
+    // each edge of the samples SurfaceMesh is associated with an edge path on the underlying SurfaceMesh
     samples_surface_mesh: ?*SurfaceMesh = null,
     ssm_vertex_sample: SurfaceMesh.VertexData(PointCloud.Point) = undefined, // for each vertex, the corresponding sample
-    ssm_edge_path: SurfaceMesh.EdgeData(std.ArrayList(SurfaceMesh.Dart)) = undefined, // for each edge, the corresponding shortest edge path on the underlying SurfaceMesh
+    ssm_edge_path: SurfaceMesh.EdgeData(std.ArrayList(SurfaceMesh.Dart)) = undefined, // for each edge, the corresponding edge path on the underlying SurfaceMesh
     ssm_vertex_position: SurfaceMesh.VertexData(Vec3f) = undefined, // optional, only useful for inspection of the samples SurfaceMesh
 
     // a parameterization patch is computed for each sample within the region of the underlying SurfaceMesh that corresponds to the 1-ring of the sample in the samples SurfaceMesh
-    // each triangle of the samples SurfaceMesh corresponds to a region of the underlying SurfaceMesh delimited by the shortest edge paths between the 3 samples of the triangle
-    // each triangle of the underlying SurfaceMesh is thus associated with 3 parameterization patches, one for each of the 3 samples of the triangle of the samples SurfaceMesh that contains it
+    // each triangle of the samples SurfaceMesh corresponds to a region of the underlying SurfaceMesh delimited by the edge paths between the 3 samples of the triangle
+    // each triangle of the underlying SurfaceMesh is thus associated with 3 parameterization patches, one for each of the 3 samples of the triangle region of the samples SurfaceMesh that contains it
     // for each of these 3 patches, the TriangleUVs data stores the index of the sample along with the UV coordinates of the 3 vertices of the triangle in that patch
     triangle_uvs: SurfaceMesh.FaceData(TriangleUVs) = undefined,
     // for each face of the underlying SurfaceMesh, the canonical dart used to represent it, so that the vertices of the face can be accessed in a consistent order
@@ -68,22 +69,17 @@ const ParameterizationData = struct {
         uvs: [3][3]Vec2f, // the UV coordinates of the 3 vertices of the triangle in each of the 3 patches
         distance_to_boundary: [3][3]f32, // the distance of the 3 vertices of the triangle to the boundary of the patch in which it is contained (in the UV space of that patch)
 
-        // samples are snapped to vertices of the underlying SurfaceMesh
-        // the X axis of the UV coordinates frame of a sample corresponds to a Dart of its underlying SurfaceMesh vertex
-        // this Dart is the one that is used as the zero angle reference in the intrinsic triangulation initialized from the underlying SurfaceMesh
+        // each sample s is snapped to a vertex v of the underlying SurfaceMesh sm
+        // v has a representative Dart d (sm.dart(v))
+        // the X axis of the UV frame of s (0 angle direction) is aligned with the edge d
+        // there are 2 cases:
+        // - v is an interior vertex: d is an arbitrary dart of v
+        // - v is a boundary vertex: d is the CW-most interior dart of v
 
         // const t_uvs: TriangleUVs = ... // given a TriangleUVs
-        // const s = t_uvs.samples[0]; // and its first sample
-        // const sm_v = pd.sample_surface_point.value(s).type.vertex; // underlying SurfaceMesh vertex corresponding to the sample
-        // const it_v = pd.intrinsic_triangulation_data.extrinsic_vertex_intrinsic_vertex.value(sm_v); // intrinsic vertex corresponding to the underlying SurfaceMesh vertex
-        // const it_v_sp = pd.intrinsic_triangulation_data.intrinsic_vertex_extrinsic_sp.value(it_v); // extrinsic SurfacePoint (i.e. in the underlying SurfaceMesh and here necessarily of vertex type) corresponding to the intrinsic vertex
-        // const uv_origin_dart = it_v_sp.type.vertex.dart();
-
-        // this is a bit convoluted, but necessary
-        // sm_v is already a vertex of the underlying SurfaceMesh, however, sm_v.dart() might not be the same as
-        // the Dart used to represent the extrinsic SurfacePoint associated to the corresponding intrinsic vertex (it_v_sp.type.vertex.dart())
-        // which is the one that is used as the zero angle reference for the tangent space of the intrinsic vertex (and thus for the UV coordinates of the patch associated to the sample)
-        // so we go from sample -> underlying SurfaceMesh vertex -> intrinsic vertex -> extrinsic SurfacePoint -> Dart
+        // const s0 = t_uvs.samples[0]; // and one of its samples
+        // const sm_v0 = pd.sample_surface_point.value(s0).type.vertex; // underlying SurfaceMesh vertex corresponding to the sample
+        // const d0 = pd.surface_mesh.dart(sm_v0); // dart whose edge is aligned with the X axis of s0's UV frame and has 0 angle in a given direction field
 
         pub fn init() TriangleUVs {
             return .{
@@ -137,6 +133,20 @@ const ParameterizationData = struct {
 
         const t = std.Io.Timestamp.now(pd.app_ctx.io, .real);
 
+        // Sample open boundary loops first so boundary samples lie directly on ∂M
+        // and the dual samples_surface_mesh boundary coincides with ∂M.
+        if (pd.surface_mesh.nb_boundary_darts > 0) {
+            try sampling.sampleBoundaryLoops(
+                pd.app_ctx.allocator,
+                pd.surface_mesh,
+                vertex_position,
+                pd.samples.?,
+                &pd.sample_position,
+                &pd.sample_surface_point,
+                poisson_radius,
+            );
+        }
+
         if (avoidance_bias) |bias_config| {
             try sampling.biasedPoissonDiskSamplePointsOnSurface(
                 pd.app_ctx.allocator,
@@ -168,8 +178,8 @@ const ParameterizationData = struct {
 
         // snap samples to vertices
         // set of vertices that already have a sample snapped to them, to avoid snapping multiple samples to the same vertex
-        var vertex_sample: std.AutoHashMapUnmanaged(u32, void) = .empty;
-        defer vertex_sample.deinit(pd.app_ctx.allocator);
+        var vertices_with_sample: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        defer vertices_with_sample.deinit(pd.app_ctx.allocator);
         // var connectivity_updated = false;
         var point_it = pd.samples.?.pointIterator();
         while (point_it.next()) |sample| {
@@ -181,34 +191,10 @@ const ParameterizationData = struct {
                 },
                 .edge => |e| {
                     const d = e.dart;
-                    // if (e.t < 0.1) {
-                    //     snapped_to = v0;
-                    // } else if (e.t > 0.9) {
-                    //     snapped_to = v1;
-                    // } else {
-                    //     const pos = sp.readData(Vec3f, .vertex, vertex_position);
-                    //     snapped_to = try pd.surface_mesh.cutEdge(e.cell);
-                    //     vertex_position.valuePtr(snapped_to).* = pos;
-                    //     connectivity_updated = true;
-                    // }
                     snapped_to = if (e.t < 0.5) pd.surface_mesh.vertex(d) else pd.surface_mesh.vertex(pd.surface_mesh.phi1(d));
                 },
                 .face => |f| {
                     const d = f.dart;
-                    // if (f.bcoords[0] > 0.9) {
-                    //     snapped_to = v0;
-                    // } else if (f.bcoords[1] > 0.9) {
-                    //     snapped_to = v1;
-                    // } else if (f.bcoords[2] > 0.9) {
-                    //     snapped_to = v2;
-                    // } else {
-                    //     const pos = sp.readData(Vec3f, .vertex, vertex_position);
-                    //     const d2 = pd.surface_mesh.phi2(d);
-                    //     pd.surface_mesh.removeFace(f.cell);
-                    //     snapped_to = try pd.surface_mesh.closeHoleWithUmbrella(d2);
-                    //     vertex_position.valuePtr(snapped_to).* = pos;
-                    //     connectivity_updated = true;
-                    // }
                     if (f.bcoords[0] >= f.bcoords[1] and f.bcoords[0] >= f.bcoords[2]) {
                         snapped_to = pd.surface_mesh.vertex(d);
                     } else if (f.bcoords[1] >= f.bcoords[0] and f.bcoords[1] >= f.bcoords[2]) {
@@ -219,10 +205,10 @@ const ParameterizationData = struct {
                 },
             }
             const snapped_to_index = snapped_to.index;
-            if (vertex_sample.get(snapped_to_index)) |_| {
+            if (vertices_with_sample.get(snapped_to_index)) |_| {
                 pd.samples.?.removePoint(sample); // remove this sample as it is snapped to a vertex that already has a sample
             } else {
-                try vertex_sample.put(pd.app_ctx.allocator, snapped_to_index, {});
+                try vertices_with_sample.put(pd.app_ctx.allocator, snapped_to_index, {});
                 sp.*.type = .{ .vertex = pd.surface_mesh.dart(snapped_to) };
                 pd.sample_position.valuePtr(sample).* = vertex_position.value(snapped_to);
             }
@@ -232,23 +218,11 @@ const ParameterizationData = struct {
         point_it.reset();
         var r = pd.app_ctx.rng.random();
         while (point_it.next()) |point| {
-            pd.sample_color.valuePtr(point).* = .{ 0.5 + 0.5 * r.float(f32), 0.5 + 0.5 * r.float(f32), 0.5 + 0.5 * r.float(f32) };
+            pd.sample_color.valuePtr(point).* = .{ 0.3 + 0.7 * r.float(f32), 0.3 + 0.7 * r.float(f32), 0.3 + 0.7 * r.float(f32) };
         }
 
         const elapsed: f64 = @floatFromInt(std.Io.Timestamp.untilNow(t, pd.app_ctx.io, .real).nanoseconds);
         zgp_log.info("Samples computed in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
-
-        // if (connectivity_updated) {
-        //     if (builtin.mode == .Debug) {
-        //         const ok = try pd.surface_mesh.checkIntegrity();
-        //         if (!ok) {
-        //             zgp_log.err("SurfaceMesh integrity check failed after snapping samples to vertices", .{});
-        //             return error.InvalidSurfaceMesh;
-        //         }
-        //     }
-        //     pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.surface_mesh, .vertex, Vec3f, vertex_position);
-        //     pd.app_ctx.surface_mesh_store.surfaceMeshConnectivityUpdated(pd.surface_mesh);
-        // }
 
         pd.app_ctx.point_cloud_store.pointCloudConnectivityUpdated(pd.samples.?);
         pd.app_ctx.point_cloud_store.pointCloudDataUpdated(pd.samples.?, Vec3f, pd.sample_position);
@@ -258,6 +232,7 @@ const ParameterizationData = struct {
 
     fn connectSamples(
         pd: *ParameterizationData,
+        vertex_position: SurfaceMesh.VertexData(Vec3f),
         edge_length: SurfaceMesh.EdgeData(f32),
     ) !void {
         if (pd.samples == null) {
@@ -286,196 +261,1211 @@ const ParameterizationData = struct {
         // each sample corresponds to a vertex in the underlying SurfaceMesh (samples have been snapped to vertices)
         // these vertices are used as the source vertices of a multi-source Dijkstra algorithm
         // that is performed on the intrinsic triangulation
-
-        var it_source_vertices: std.ArrayList(SurfaceMesh.Vertex) = try .initCapacity(pd.app_ctx.allocator, pd.samples.?.nbPoints());
-        defer it_source_vertices.deinit(pd.app_ctx.allocator);
-
-        // maps each source vertex of the underlying SurfaceMesh (represented by its index) back to its corresponding sample
-        var source_vertex_sample: std.AutoArrayHashMapUnmanaged(u32, PointCloud.Point) = .empty;
-        defer source_vertex_sample.deinit(pd.app_ctx.allocator);
-
+        var sample_vertices: std.ArrayList(SurfaceMesh.Vertex) = try .initCapacity(pd.app_ctx.allocator, pd.samples.?.nbPoints());
+        defer sample_vertices.deinit(pd.app_ctx.allocator);
+        // maps each source vertex of the underlying SurfaceMesh back to its corresponding sample
+        var vertex_sample: std.AutoArrayHashMapUnmanaged(SurfaceMesh.Vertex, PointCloud.Point) = .empty;
+        defer vertex_sample.deinit(pd.app_ctx.allocator);
         var point_it = pd.samples.?.pointIterator();
         while (point_it.next()) |sample| {
             const sp = pd.sample_surface_point.value(sample);
             if (sp.type == .vertex) { // all samples are snapped to vertices, so this is always true
                 const it_v = pd.surface_mesh.vertex(sp.type.vertex);
-                try it_source_vertices.append(pd.app_ctx.allocator, it_v);
-                try source_vertex_sample.put(pd.app_ctx.allocator, it_v.index, sample);
+                sample_vertices.appendAssumeCapacity(it_v);
+                try vertex_sample.put(pd.app_ctx.allocator, it_v, sample);
             } else unreachable; // all samples are snapped to vertices, so this should never happen
         }
 
-        // compute the closest source vertex and distance to it for each vertex in the intrinsic triangulation
-        var it_closest_source_distance = try pd.it_ctx.?.intrinsic_surface_mesh.addData(.vertex, f32, "it_closest_source_distance");
-        defer pd.it_ctx.?.intrinsic_surface_mesh.removeData(it_closest_source_distance);
-        var it_closest_source_vertex = try pd.it_ctx.?.intrinsic_surface_mesh.addData(.vertex, ?SurfaceMesh.Vertex, "it_closest_source_vertex");
-        defer pd.it_ctx.?.intrinsic_surface_mesh.removeData(it_closest_source_vertex);
+        // compute the closest source vertex and distance to it for each vertex
+        var vertex_closest_source_distance, _ = try pd.surface_mesh.getOrAddData(.vertex, f32, "closest_source_distance");
+        var vertex_closest_source_vertex, _ = try pd.surface_mesh.getOrAddData(.vertex, ?SurfaceMesh.Vertex, "closest_source_vertex");
         try distance.multiSourceDijkstraDistancesAndSources(
             pd.app_ctx.allocator,
             pd.it_ctx.?.intrinsic_surface_mesh,
-            it_source_vertices.items,
+            sample_vertices.items,
             pd.it_ctx.?.intrinsic_edge_length,
-            &it_closest_source_distance,
-            &it_closest_source_vertex,
+            &vertex_closest_source_distance,
+            &vertex_closest_source_vertex,
         );
+        // optional and for inspection only: copy the color of its closest sample to each vertex
+        var vertex_closest_source_color, _ = try pd.surface_mesh.getOrAddData(.vertex, Vec3f, "closest_source_color");
 
-        // for inspection purposes only,
-        // copy back the closest source distance and corresponding sample color in the underlying SurfaceMesh
-        var vertex_distance, _ = try pd.surface_mesh.getOrAddData(.vertex, f32, "closest_source_distance");
-        var vertex_color, _ = try pd.surface_mesh.getOrAddData(.vertex, Vec3f, "closest_sample_color");
-        var it_v_it = pd.it_ctx.?.intrinsic_surface_mesh.vertexIterator();
-        while (it_v_it.next()) |v| {
-            vertex_distance.valuePtr(v).* = it_closest_source_distance.value(v);
-            // if the closest source vertex of it_v is not defined, it means it was not reachable from any source vertex
-            if (it_closest_source_vertex.value(v)) |sv| {
-                const sample = source_vertex_sample.get(sv.index).?; // get the sample corresponding to the closest source vertex
-                vertex_color.valuePtr(v).* = pd.sample_color.value(sample);
-            } else {
-                std.debug.print("Vertex {d} is not reachable from any source vertex\n", .{v.index});
-            }
-        }
-        pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.surface_mesh, .vertex, f32, vertex_distance);
-        pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.surface_mesh, .vertex, Vec3f, vertex_color);
+        // build the samples SurfaceMesh as the dual of the partition of the underlying SurfaceMesh
+        // induced by the computed closest source vertices (i.e. discrete Voronoi diagram)
 
-        // build the samples SurfaceMesh as the dual of the partition of the underlying SurfaceMesh induced by the computed closest source vertices
+        const allocator = pd.app_ctx.allocator;
+        const it_sm = pd.it_ctx.?.intrinsic_surface_mesh;
+        const it_edge_length = pd.it_ctx.?.intrinsic_edge_length;
+
+        // Visualization VertexSets on the underlying SurfaceMesh.
+        const voronoi_vertices_set = try pd.surface_mesh.getOrAddCellSet(.vertex, "voronoi_vertices");
+        voronoi_vertices_set.clear();
+        const voronoi_boundaries_set = try pd.surface_mesh.getOrAddCellSet(.vertex, "voronoi_boundaries");
+        voronoi_boundaries_set.clear();
+        const voronoi_invalid_regions_set = try pd.surface_mesh.getOrAddCellSet(.vertex, "voronoi_invalid_regions");
+        voronoi_invalid_regions_set.clear();
+        const voronoi_added_samples_set = try pd.surface_mesh.getOrAddCellSet(.vertex, "voronoi_added_samples");
+        voronoi_added_samples_set.clear();
+
+        var total_added_samples: u32 = 0;
+        var repair_iterations: u32 = 0;
+
+        // Register store notifications in LIFO order:
+        // 1) this `defer` runs last (after Step D's `errdefer` clears `ssm` on failure), keeping store state consistent;
+        // 2) the visualization/data-flush `defer` below runs first so distances, colors, added samples, and Voronoi
+        //    VertexSets are always flushed even if repair fails or hits the sample limit.
         defer {
-            // declare connectivity and position update after the samples SurfaceMesh has been built
             pd.app_ctx.surface_mesh_store.surfaceMeshConnectivityUpdated(pd.samples_surface_mesh.?);
             pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.samples_surface_mesh.?, .vertex, Vec3f, pd.ssm_vertex_position);
         }
-        // the following data is used to reconstruct the adjacency between faces after they have been created
-        var ssm_darts_of_vertex = try pd.samples_surface_mesh.?.addData(.vertex, std.ArrayList(SurfaceMesh.Dart), "darts_of_vertex");
-        defer pd.samples_surface_mesh.?.removeData(ssm_darts_of_vertex);
-        var darts_array_lists_arena = std.heap.ArenaAllocator.init(pd.app_ctx.allocator);
-        defer darts_array_lists_arena.deinit();
-        // this data is used to map each sample to the index of its corresponding vertex in the samples SurfaceMesh
-        var sample_ssm_vertex = try pd.samples.?.addData(SurfaceMesh.Vertex, "sample_ssm_vertex_index");
-        defer pd.samples.?.removeData(sample_ssm_vertex);
-        // create a vertex in the samples SurfaceMesh for each sample
-        point_it.reset();
-        while (point_it.next()) |sample| {
-            const sp = pd.sample_surface_point.value(sample);
-            if (sp.type == .vertex) { // all samples are snapped to vertices, so this is always true
-                const vertex = try pd.samples_surface_mesh.?.addCell(.vertex); // get a new vertex
-                pd.ssm_vertex_position.valuePtr(vertex).* = pd.sample_position.value(sample); // copy the position of the sample to the new vertex
-                pd.ssm_vertex_sample.valuePtr(vertex).* = sample; // map the new vertex to the sample
-                sample_ssm_vertex.valuePtr(sample).* = vertex; // map the sample to the new vertex
-                ssm_darts_of_vertex.valuePtr(vertex).* = try .initCapacity(darts_array_lists_arena.allocator(), 8);
-            } else unreachable; // all samples are snapped to vertices, so this should never happen
-        }
-        // create a face in the samples SurfaceMesh for each face in the intrinsic triangulation that has 3 different closest source vertices
-        // TODO:
-        // - enumerate the edges of the encountered faces (i.e. pairs of samples)
-        // - detect edges that are shared by more than 2 faces -> this usually corresponds to pinched edges in the samples SurfaceMesh due to a lack of samples in thin tubular regions of the underlying SurfaceMesh
-        // - try to find a relevant place to add a new sample and start the process again
-        var it_f_it = pd.it_ctx.?.intrinsic_surface_mesh.faceIterator();
-        while (it_f_it.next()) |f| {
-            const d = pd.it_ctx.?.intrinsic_surface_mesh.dart(f);
-            const fv0 = pd.it_ctx.?.intrinsic_surface_mesh.vertex(d);
-            const fv1 = pd.it_ctx.?.intrinsic_surface_mesh.vertex(pd.it_ctx.?.intrinsic_surface_mesh.phi1(d));
-            const fv2 = pd.it_ctx.?.intrinsic_surface_mesh.vertex(pd.it_ctx.?.intrinsic_surface_mesh.phi_1(d));
-            const sv0 = it_closest_source_vertex.value(fv0);
-            const sv1 = it_closest_source_vertex.value(fv1);
-            const sv2 = it_closest_source_vertex.value(fv2);
-            if (sv0 != null and sv1 != null and sv2 != null) {
-                const s0 = source_vertex_sample.get(sv0.?.index).?; // these vertices are source vertices, so they must have a corresponding sample
-                const s1 = source_vertex_sample.get(sv1.?.index).?;
-                const s2 = source_vertex_sample.get(sv2.?.index).?;
-                if (s0 != s1 and s1 != s2 and s2 != s0) {
-                    const s0_ssm_vertex = sample_ssm_vertex.value(s0); // get the vertices in the samples SurfaceMesh corresponding to the samples
-                    const s1_ssm_vertex = sample_ssm_vertex.value(s1);
-                    const s2_ssm_vertex = sample_ssm_vertex.value(s2);
-                    const face = try pd.samples_surface_mesh.?.addUnboundedFace(3); // create a new triangle face in the samples SurfaceMesh
-                    const d0 = face;
-                    const d1 = pd.samples_surface_mesh.?.phi1(d0);
-                    const d2 = pd.samples_surface_mesh.?.phi1(d1);
-                    // index the darts of the new face with the corresponding vertices in the samples SurfaceMesh
-                    pd.samples_surface_mesh.?.setDartCell(d0, s0_ssm_vertex);
-                    pd.samples_surface_mesh.?.setDartCell(d1, s1_ssm_vertex);
-                    pd.samples_surface_mesh.?.setDartCell(d2, s2_ssm_vertex);
-                    // register the new darts in the darts_of_vertex data of the vertices of the samples SurfaceMesh (used to reconstruct phi2)
-                    try ssm_darts_of_vertex.valuePtr(s0_ssm_vertex).append(darts_array_lists_arena.allocator(), d0);
-                    try ssm_darts_of_vertex.valuePtr(s1_ssm_vertex).append(darts_array_lists_arena.allocator(), d1);
-                    try ssm_darts_of_vertex.valuePtr(s2_ssm_vertex).append(darts_array_lists_arena.allocator(), d2);
-                }
-            }
-        }
-        // reconstruct the adjacency between faces in the samples SurfaceMesh
-        var nb_boundary_edges: u32 = 0;
-        var ssm_dart_it = pd.samples_surface_mesh.?.dartIterator();
-        while (ssm_dart_it.next()) |d| {
-            if (pd.samples_surface_mesh.?.phi2(d) == d) {
-                const vertex = pd.samples_surface_mesh.?.vertex(d);
-                const next_vertex = pd.samples_surface_mesh.?.vertex(pd.samples_surface_mesh.?.phi1(d));
-                const next_vertex_darts = ssm_darts_of_vertex.value(next_vertex);
-                const opposite_dart = for (next_vertex_darts.items) |d2| {
-                    if (pd.samples_surface_mesh.?.vertex(pd.samples_surface_mesh.?.phi1(d2)).index == vertex.index) {
-                        break d2;
-                    }
-                } else null;
-                if (opposite_dart) |d2| {
-                    if (pd.samples_surface_mesh.?.phi2(d2) != d2) {
-                        zgp_log.err("Dart {} is already phi2-linked", .{d2});
-                        pd.samples_surface_mesh.?.clearRetainingCapacity();
-                        return error.InvalidSamplesSurfaceMesh;
-                    }
-                    pd.samples_surface_mesh.?.phi2Sew(d, d2);
+        defer {
+            var v_it = pd.surface_mesh.vertexIterator();
+            while (v_it.next()) |v| {
+                if (vertex_closest_source_vertex.value(v)) |sv| {
+                    const s = vertex_sample.get(sv).?;
+                    vertex_closest_source_color.valuePtr(v).* = pd.sample_color.value(s);
                 } else {
-                    nb_boundary_edges += 1;
+                    vertex_closest_source_color.valuePtr(v).* = .{ 0, 0, 0 };
                 }
             }
-        }
-        if (nb_boundary_edges > 0) { // should not happen
-            zgp_log.info("found {d} boundary edges", .{nb_boundary_edges});
-            const nb_boundary_faces = try pd.samples_surface_mesh.?.close();
-            zgp_log.info("closed {d} boundary faces", .{nb_boundary_faces});
+            pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.surface_mesh, .vertex, f32, vertex_closest_source_distance);
+            pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(pd.surface_mesh, .vertex, Vec3f, vertex_closest_source_color);
+            if (total_added_samples > 0) {
+                pd.app_ctx.point_cloud_store.pointCloudConnectivityUpdated(pd.samples.?);
+                pd.app_ctx.point_cloud_store.pointCloudDataUpdated(pd.samples.?, Vec3f, pd.sample_position);
+                pd.app_ctx.point_cloud_store.pointCloudDataUpdated(pd.samples.?, Vec3f, pd.sample_color);
+            }
+            pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(pd.surface_mesh, .vertex, voronoi_vertices_set);
+            pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(pd.surface_mesh, .vertex, voronoi_boundaries_set);
+            pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(pd.surface_mesh, .vertex, voronoi_invalid_regions_set);
+            pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(pd.surface_mesh, .vertex, voronoi_added_samples_set);
+            pd.app_ctx.view.requestRedraw();
         }
 
-        try pd.samples_surface_mesh.?.initCells(.vertex); // should be a no-op as the vertices have been set, and no boundary face has been added
-        try pd.samples_surface_mesh.?.initCells(.edge);
-        try pd.samples_surface_mesh.?.initCells(.face);
+        if (sample_vertices.items.len == 0) {
+            return error.InvalidSamplesSurfaceMesh;
+        }
+
+        const max_added_samples: u32 = @max(@as(u32, 256), @as(u32, @intCast(sample_vertices.items.len)));
+
+        // Per-region topological statistics collected on the primal subcomplex K_r = (V_r, E_{rr}, F_{rrr})
+        // and the dual Voronoi diagram, used in Step C to verify disk homeomorphism, valid dual degree, and repair sites.
+        const RegionStats = struct {
+            nb_vertices: i64 = 0, // |V_r|
+            nb_edges: i64 = 0, // |E_{rr}|: monochromatic (r, r) edges in it_sm
+            nb_faces: i64 = 0, // |F_{rrr}|: 1-label (r, r, r) faces in it_sm
+            nb_voronoi_vertices: u32 = 0, // incident 3-label faces (dual triangles)
+            nb_voronoi_edges: u32 = 0, // incident Voronoi boundary strips (dual edges)
+            nb_boundary_arcs: u32 = 0, // connected arcs of R_r ∩ ∂M (0 for closed meshes)
+            farthest_vertex: ?SurfaceMesh.Vertex = null, // farthest non-sample vertex in R_r
+            farthest_dist: f32 = -1.0,
+            farthest_boundary_vertex: ?SurfaceMesh.Vertex = null, // farthest non-sample vertex in R_r ∩ ∂M
+            farthest_boundary_dist: f32 = -1.0,
+        };
+
+        // Represents one dual Voronoi edge traced from a 3-label face dart across a strip of 2-label faces.
+        const VoronoiEdge = struct {
+            r0: u32, // region of vertex(start_dart)
+            r1: u32, // region of vertex(phi1(start_dart))
+            start_dart: SurfaceMesh.Dart, // bichromatic dart in starting 3-label face of it_sm (oriented r0 -> r1)
+            end_dart: ?SurfaceMesh.Dart, // bichromatic dart in ending 3-label face (oriented r1 -> r0), or null if hitting ∂M
+            middle_vertex: SurfaceMesh.Vertex, // chosen midpoint vertex on the strip (shared index between it_sm and surface_mesh)
+            repair_vertex: ?SurfaceMesh.Vertex, // non-sample vertex on the strip (prefers middle_vertex) for duplicate-strip repair
+        };
+
+        const RepairCandidate = struct {
+            vertex: SurfaceMesh.Vertex,
+            priority: u8, // 1 = non-disk / closed loop / disconnected / multi-boundary, 2 = duplicate adjacency, 3 = low-degree
+            distance: f32,
+            r0: u32,
+            r1: u32, // invalid_index for single-region defects
+
+            fn lessThan(_: void, a: @This(), b: @This()) bool {
+                if (a.priority != b.priority) return a.priority < b.priority;
+                if (a.distance != b.distance) return a.distance > b.distance;
+                return a.vertex.index < b.vertex.index;
+            }
+        };
+
+        const BestPairVertex = struct {
+            vertex: SurfaceMesh.Vertex,
+            dist: f32,
+        };
+
+        const addRepairSample = struct {
+            fn add(
+                p: *ParameterizationData,
+                alloc: std.mem.Allocator,
+                v_pos: SurfaceMesh.VertexData(Vec3f),
+                s_verts: *std.ArrayList(SurfaceMesh.Vertex),
+                v_sample: *std.AutoArrayHashMapUnmanaged(SurfaceMesh.Vertex, PointCloud.Point),
+                added_set: *SurfaceMesh.VertexSet,
+                v: SurfaceMesh.Vertex,
+                r_rng: std.Random,
+            ) !void {
+                const sample = try p.samples.?.addPoint();
+                p.sample_surface_point.valuePtr(sample).* = .{
+                    .surface_mesh = p.surface_mesh,
+                    .type = .{ .vertex = p.surface_mesh.dart(v) },
+                };
+                p.sample_position.valuePtr(sample).* = v_pos.value(v);
+                p.sample_color.valuePtr(sample).* = .{
+                    0.3 + 0.7 * r_rng.float(f32),
+                    0.3 + 0.7 * r_rng.float(f32),
+                    0.3 + 0.7 * r_rng.float(f32),
+                };
+                try s_verts.append(alloc, v);
+                try v_sample.put(alloc, v, sample);
+                try added_set.add(v);
+            }
+        }.add;
+
+        // Reusable per-iteration storage allocated once outside the repair loop.
+        var it_vertex_region = try it_sm.addData(.vertex, u32, "__voronoi_region");
+        defer it_sm.removeData(it_vertex_region);
+
+        var regions: std.ArrayList(RegionStats) = .empty;
+        defer regions.deinit(allocator);
+        var invalid_regions: std.ArrayList(bool) = .empty;
+        defer invalid_regions.deinit(allocator);
+        var region_disconnected: std.ArrayList(bool) = .empty;
+        defer region_disconnected.deinit(allocator);
+        var region_touched: std.ArrayList(bool) = .empty;
+        defer region_touched.deinit(allocator);
+
+        var voronoi_vertices: std.ArrayList(SurfaceMesh.Face) = .empty;
+        defer voronoi_vertices.deinit(allocator);
+        var voronoi_edges: std.ArrayList(VoronoiEdge) = .empty;
+        defer voronoi_edges.deinit(allocator);
+        var adjacent_pairs: std.AutoHashMapUnmanaged([2]u32, u32) = .empty;
+        defer adjacent_pairs.deinit(allocator);
+
+        var visited_3label_dart: SurfaceMesh.DartMarker = try .init(it_sm);
+        defer visited_3label_dart.deinit();
+        var visited_2label_face: SurfaceMesh.FaceMarker = try .init(it_sm);
+        defer visited_2label_face.deinit();
+        var bfs_visited: SurfaceMesh.VertexMarker = try .init(it_sm);
+        defer bfs_visited.deinit();
+        var bfs_queue: std.ArrayList(SurfaceMesh.Vertex) = .empty;
+        defer bfs_queue.deinit(allocator);
+
+        var strip_edges: std.ArrayList([2]SurfaceMesh.Vertex) = .empty;
+        defer strip_edges.deinit(allocator);
+        var strip_cumulative_len: std.ArrayList(f32) = .empty;
+        defer strip_cumulative_len.deinit(allocator);
+
+        var candidates: std.ArrayList(RepairCandidate) = .empty;
+        defer candidates.deinit(allocator);
+        var selected_new_vertices: std.ArrayList(SurfaceMesh.Vertex) = .empty;
+        defer selected_new_vertices.deinit(allocator);
+
+        var closed_loop_best: std.AutoHashMapUnmanaged([2]u32, BestPairVertex) = .empty;
+        defer closed_loop_best.deinit(allocator);
+        var boundary_dup_best: std.AutoHashMapUnmanaged([2]u32, BestPairVertex) = .empty;
+        defer boundary_dup_best.deinit(allocator);
+        var disconnected_best_v: std.ArrayList(?SurfaceMesh.Vertex) = .empty;
+        defer disconnected_best_v.deinit(allocator);
+        var disconnected_best_d: std.ArrayList(f32) = .empty;
+        defer disconnected_best_d.deinit(allocator);
+
+        // CSR adjacency list over Voronoi regions so a repair batch never touches neighboring regions.
+        var region_adj_offsets: std.ArrayList(u32) = .empty;
+        defer region_adj_offsets.deinit(allocator);
+        var region_adj_cursor: std.ArrayList(u32) = .empty;
+        defer region_adj_cursor.deinit(allocator);
+        var region_adj_neighbors: std.ArrayList(u32) = .empty;
+        defer region_adj_neighbors.deinit(allocator);
+
+        const r_rng = pd.app_ctx.rng.random();
+
+        // Incremental repair loop: evaluate Steps A-C on the current Voronoi partition and, if invalid,
+        // insert a region-disjoint batch of targeted samples and update distances locally via incremental Dijkstra.
+        while (true) {
+            const nb_regions = sample_vertices.items.len;
+
+            voronoi_vertices_set.clear();
+            voronoi_boundaries_set.clear();
+            voronoi_invalid_regions_set.clear();
+
+            it_vertex_region.data.fill(invalid_index);
+            try regions.resize(allocator, nb_regions);
+            @memset(regions.items, .{});
+            try invalid_regions.resize(allocator, nb_regions);
+            @memset(invalid_regions.items, false);
+            try region_disconnected.resize(allocator, nb_regions);
+            @memset(region_disconnected.items, false);
+            try region_touched.resize(allocator, nb_regions);
+            @memset(region_touched.items, false);
+
+            voronoi_vertices.clearRetainingCapacity();
+            voronoi_edges.clearRetainingCapacity();
+            adjacent_pairs.clearRetainingCapacity();
+            visited_3label_dart.reset();
+            visited_2label_face.reset();
+            bfs_visited.reset();
+            candidates.clearRetainingCapacity();
+            selected_new_vertices.clearRetainingCapacity();
+            closed_loop_best.clearRetainingCapacity();
+            boundary_dup_best.clearRetainingCapacity();
+
+            var nb_total_2label_faces: u32 = 0;
+            var nb_visited_2label_faces: u32 = 0;
+
+            // ------------------------------------------------------------- //
+            // Step A: Dense region mapping, Voronoi vertex/boundary         //
+            //         detection, and per-region Euler counts on it_sm       //
+            // ------------------------------------------------------------- //
+            // 1. Vertex pass: assign dense region IDs, track each region's farthest non-sample vertex,
+            //    and detect any unreached mesh components.
+            {
+                var has_unreached = false;
+                var it_v_it = it_sm.vertexIterator();
+                while (it_v_it.next()) |v| {
+                    if (vertex_closest_source_vertex.value(v)) |sv| {
+                        const r: u32 = @intCast(vertex_sample.getIndex(sv).?);
+                        it_vertex_region.valuePtr(v).* = r;
+                        regions.items[r].nb_vertices += 1;
+                        if (!vertex_sample.contains(v)) {
+                            const dist = vertex_closest_source_distance.value(v);
+                            if (dist > regions.items[r].farthest_dist) {
+                                regions.items[r].farthest_dist = dist;
+                                regions.items[r].farthest_vertex = v;
+                            }
+                        }
+                    } else {
+                        has_unreached = true;
+                    }
+                }
+                if (has_unreached) {
+                    // Seed one sample per connected component of unreached vertices (within cap), then update locally.
+                    it_v_it.reset();
+                    while (it_v_it.next()) |v| {
+                        if (vertex_closest_source_vertex.value(v) != null or bfs_visited.isMarked(v)) continue;
+                        bfs_queue.clearRetainingCapacity();
+                        bfs_visited.mark(v);
+                        try bfs_queue.append(allocator, v);
+                        var q_idx: usize = 0;
+                        while (q_idx < bfs_queue.items.len) : (q_idx += 1) {
+                            const u = bfs_queue.items[q_idx];
+                            var dart_it = it_sm.vertexDartIterator(it_sm.dart(u));
+                            while (dart_it.next()) |d| {
+                                const nv = it_sm.vertex(it_sm.phi1(d));
+                                if (vertex_closest_source_vertex.value(nv) == null and !bfs_visited.isMarked(nv)) {
+                                    bfs_visited.mark(nv);
+                                    try bfs_queue.append(allocator, nv);
+                                }
+                            }
+                        }
+                        if (total_added_samples + selected_new_vertices.items.len < max_added_samples) {
+                            try selected_new_vertices.append(allocator, v);
+                        }
+                    }
+                    if (selected_new_vertices.items.len > 0) {
+                        for (selected_new_vertices.items) |new_v| {
+                            try addRepairSample(pd, allocator, vertex_position, &sample_vertices, &vertex_sample, voronoi_added_samples_set, new_v, r_rng);
+                            total_added_samples += 1;
+                        }
+                        repair_iterations += 1;
+                        try distance.updateMultiSourceDijkstraDistancesAndSources(
+                            allocator,
+                            it_sm,
+                            selected_new_vertices.items,
+                            it_edge_length,
+                            &vertex_closest_source_distance,
+                            &vertex_closest_source_vertex,
+                        );
+                        continue;
+                    }
+                    it_v_it.reset();
+                    while (it_v_it.next()) |v| {
+                        if (vertex_closest_source_vertex.value(v) == null) {
+                            try voronoi_invalid_regions_set.add(v);
+                        }
+                    }
+                    zgp_log.err("Voronoi partition failed: some vertices were not reached by multi-source Dijkstra", .{});
+                    return error.UnreachedVertices;
+                }
+            }
+
+            // 2. Edge pass: count monochromatic edges |E_{rr}| inside each region's primal subcomplex.
+            {
+                var it_e_it = it_sm.edgeIterator();
+                while (it_e_it.next()) |e| {
+                    const d = it_sm.dart(e);
+                    const r0 = it_vertex_region.value(it_sm.vertex(d));
+                    const r1 = it_vertex_region.value(it_sm.vertex(it_sm.phi1(d)));
+                    if (r0 == r1) {
+                        regions.items[r0].nb_edges += 1;
+                    }
+                }
+            }
+
+            // 3. Face pass: classify each interior triangle of it_sm by its number of distinct vertex labels:
+            //    - 1 label  (r, r, r): primal interior face -> increment |F_{rrr}|
+            //    - 3 labels (r0, r1, r2): Voronoi vertex    -> record dual triangle & add vertices to voronoi_vertices_set
+            //    - 2 labels (2 + 1): Voronoi boundary strip -> count total 2-label faces & add vertices to voronoi_boundaries_set
+            {
+                var it_f_it = it_sm.faceIterator();
+                while (it_f_it.next()) |f| {
+                    const d0 = it_sm.dart(f);
+                    const d1 = it_sm.phi1(d0);
+                    const d2 = it_sm.phi1(d1);
+                    const v0 = it_sm.vertex(d0);
+                    const v1 = it_sm.vertex(d1);
+                    const v2 = it_sm.vertex(d2);
+                    const r0 = it_vertex_region.value(v0);
+                    const r1 = it_vertex_region.value(v1);
+                    const r2 = it_vertex_region.value(v2);
+
+                    if (r0 == r1 and r1 == r2) {
+                        regions.items[r0].nb_faces += 1;
+                    } else if (r0 != r1 and r1 != r2 and r2 != r0) {
+                        try voronoi_vertices.append(allocator, f);
+                        regions.items[r0].nb_voronoi_vertices += 1;
+                        regions.items[r1].nb_voronoi_vertices += 1;
+                        regions.items[r2].nb_voronoi_vertices += 1;
+                        try voronoi_vertices_set.add(v0);
+                        try voronoi_vertices_set.add(v1);
+                        try voronoi_vertices_set.add(v2);
+                    } else {
+                        nb_total_2label_faces += 1;
+                        try voronoi_boundaries_set.add(v0);
+                        try voronoi_boundaries_set.add(v1);
+                        try voronoi_boundaries_set.add(v2);
+                    }
+                }
+            }
+
+            // ------------------------------------------------------------- //
+            // Step B: Trace Voronoi edge strips, detect duplicate           //
+            //         adjacency, and pick the middle vertex along each      //
+            // ------------------------------------------------------------- //
+            var has_duplicate_adjacency = false;
+
+            // Walk every Voronoi edge starting from each of the 3 bichromatic darts of every 3-label face.
+            //
+            // Orientation & arc-length invariant:
+            // - `start_d` points r0 -> r1; `cur_enter = phi2(start_d)` always enters the next face pointing r1 -> r0.
+            // - Inside a 2-label face (r1, r0, r_opp), `r_opp` is either r0 or r1, leaving exactly one monochromatic
+            //   edge (length l_mono) and one opposite bichromatic exit dart `exit_d` oriented r0 -> r1.
+            // - The dual Voronoi segment across that triangle joins the two bichromatic midpoints, so its intrinsic
+            //   midsegment length is 0.5 * l_mono.
+            // - When `cur_enter` lands immediately on another 3-label face (k = 0 intermediate triangles), the `else`
+            //   branch handles it uniformly on the first iteration.
+            for (voronoi_vertices.items) |f| {
+                const fd = it_sm.dart(f);
+                const face_darts: [3]SurfaceMesh.Dart = .{ fd, it_sm.phi1(fd), it_sm.phi_1(fd) };
+                for (face_darts) |start_d| {
+                    if (visited_3label_dart.isMarked(start_d)) continue; // already traced from the opposite 3-label endpoint
+                    visited_3label_dart.mark(start_d);
+
+                    const v_start0 = it_sm.vertex(start_d);
+                    const v_start1 = it_sm.vertex(it_sm.phi1(start_d));
+                    const r0 = it_vertex_region.value(v_start0);
+                    const r1 = it_vertex_region.value(v_start1);
+
+                    strip_edges.clearRetainingCapacity();
+                    strip_cumulative_len.clearRetainingCapacity();
+                    var cumulative_len: f32 = 0.0;
+                    try strip_edges.append(allocator, .{ v_start0, v_start1 });
+                    try strip_cumulative_len.append(allocator, cumulative_len);
+
+                    var end_dart: ?SurfaceMesh.Dart = null;
+                    var cur_enter = it_sm.phi2(start_d); // goes r1 -> r0
+                    while (!it_sm.isBoundaryDart(cur_enter)) {
+                        const v_opp = it_sm.vertex(it_sm.phi_1(cur_enter));
+                        const r_opp = it_vertex_region.value(v_opp);
+                        if (r_opp == r0) {
+                            // Face vertices are (r1, r0, r0): monochromatic edge is phi1(cur_enter), bichromatic exit is phi_1(cur_enter).
+                            const f_cur = it_sm.face(cur_enter);
+                            if (!visited_2label_face.isMarked(f_cur)) {
+                                visited_2label_face.mark(f_cur);
+                                nb_visited_2label_faces += 1;
+                            }
+                            const l_mono = it_edge_length.value(it_sm.edge(it_sm.phi1(cur_enter)));
+                            const exit_d = it_sm.phi_1(cur_enter); // goes r0 -> r1
+                            cumulative_len += 0.5 * l_mono;
+                            try strip_edges.append(allocator, .{ it_sm.vertex(exit_d), it_sm.vertex(it_sm.phi1(exit_d)) });
+                            try strip_cumulative_len.append(allocator, cumulative_len);
+                            cur_enter = it_sm.phi2(exit_d);
+                        } else if (r_opp == r1) {
+                            // Face vertices are (r1, r0, r1): monochromatic edge is phi_1(cur_enter), bichromatic exit is phi1(cur_enter).
+                            const f_cur = it_sm.face(cur_enter);
+                            if (!visited_2label_face.isMarked(f_cur)) {
+                                visited_2label_face.mark(f_cur);
+                                nb_visited_2label_faces += 1;
+                            }
+                            const l_mono = it_edge_length.value(it_sm.edge(it_sm.phi_1(cur_enter)));
+                            const exit_d = it_sm.phi1(cur_enter); // goes r0 -> r1
+                            cumulative_len += 0.5 * l_mono;
+                            try strip_edges.append(allocator, .{ it_sm.vertex(exit_d), it_sm.vertex(it_sm.phi1(exit_d)) });
+                            try strip_cumulative_len.append(allocator, cumulative_len);
+                            cur_enter = it_sm.phi2(exit_d);
+                        } else {
+                            // Reached the opposite 3-label Voronoi vertex (`cur_enter` goes r1 -> r0); mark so it is not traced twice.
+                            end_dart = cur_enter;
+                            visited_3label_dart.mark(cur_enter);
+                            break;
+                        }
+                    }
+
+                    // Register the unordered region pair {r0, r1}; count > 1 means two regions meet along > 1 Voronoi edge.
+                    const pair_key: [2]u32 = .{ @min(r0, r1), @max(r0, r1) };
+                    const gop = try adjacent_pairs.getOrPut(allocator, pair_key);
+                    if (gop.found_existing) {
+                        gop.value_ptr.* += 1;
+                        has_duplicate_adjacency = true;
+                        invalid_regions.items[r0] = true;
+                        invalid_regions.items[r1] = true;
+                    } else {
+                        gop.value_ptr.* = 1;
+                    }
+                    regions.items[r0].nb_voronoi_edges += 1;
+                    regions.items[r1].nb_voronoi_edges += 1;
+
+                    // Select the middle vertex using the intrinsic arc-length midpoint along the strip:
+                    // 1) find the bichromatic edge whose cumulative midsegment position is closest to 0.5 * cumulative_len;
+                    // 2) among its two endpoints (v_a in r0, v_b in r1), prefer a vertex strictly interior to the strip
+                    //    (not part of any 3-label triangle and not a sample vertex), then non-sample, then closer to its sample.
+                    var m_idx: usize = strip_edges.items.len / 2;
+                    if (cumulative_len > 0.0) {
+                        const target_len = 0.5 * cumulative_len;
+                        var best_diff = std.math.inf(f32);
+                        for (strip_cumulative_len.items, 0..) |cl, idx| {
+                            const diff = @abs(cl - target_len);
+                            if (diff < best_diff) {
+                                best_diff = diff;
+                                m_idx = idx;
+                            }
+                        }
+                    }
+                    const v_a = strip_edges.items[m_idx][0];
+                    const v_b = strip_edges.items[m_idx][1];
+                    const a_strict = !voronoi_vertices_set.contains(v_a) and v_a.index != sample_vertices.items[r0].index;
+                    const b_strict = !voronoi_vertices_set.contains(v_b) and v_b.index != sample_vertices.items[r1].index;
+                    const middle_vertex = if (a_strict != b_strict)
+                        (if (a_strict) v_a else v_b)
+                    else blk: {
+                        const a_not_sample = v_a.index != sample_vertices.items[r0].index;
+                        const b_not_sample = v_b.index != sample_vertices.items[r1].index;
+                        if (a_not_sample != b_not_sample) {
+                            break :blk if (a_not_sample) v_a else v_b;
+                        }
+                        break :blk if (vertex_closest_source_distance.value(v_a) <= vertex_closest_source_distance.value(v_b)) v_a else v_b;
+                    };
+
+                    // For duplicate-strip repair, prefer `middle_vertex` if it is not already a sample;
+                    // otherwise pick the farthest non-sample vertex anywhere along the strip.
+                    const repair_vertex: ?SurfaceMesh.Vertex = if (!vertex_sample.contains(middle_vertex))
+                        middle_vertex
+                    else blk: {
+                        var best_rv: ?SurfaceMesh.Vertex = null;
+                        var best_rd: f32 = -1.0;
+                        for (strip_edges.items) |edge_pair| {
+                            for (edge_pair) |sv| {
+                                if (!vertex_sample.contains(sv)) {
+                                    const d = vertex_closest_source_distance.value(sv);
+                                    if (d > best_rd) {
+                                        best_rd = d;
+                                        best_rv = sv;
+                                    }
+                                }
+                            }
+                        }
+                        break :blk best_rv;
+                    };
+
+                    try voronoi_edges.append(allocator, .{
+                        .r0 = r0,
+                        .r1 = r1,
+                        .start_dart = start_d,
+                        .end_dart = end_dart,
+                        .middle_vertex = middle_vertex,
+                        .repair_vertex = repair_vertex,
+                    });
+                }
+            }
+
+            // Open-mesh boundary pass: walk each virtual boundary loop to
+            // 1) count connected arcs of R_r ∩ ∂M and track each region's farthest non-sample boundary vertex, and
+            // 2) trace any boundary-to-boundary 2-label strips (those with 0 3-label endpoints) so their 2-label faces
+            //    are marked visited and any duplicate {r0, r1} adjacency across them is still caught.
+            if (it_sm.nb_boundary_darts > 0) {
+                var visited_boundary_dart: SurfaceMesh.DartMarker = try .init(it_sm);
+                defer visited_boundary_dart.deinit();
+
+                var it_d_it = it_sm.dartIterator();
+                while (it_d_it.next()) |bd| {
+                    if (!it_sm.isBoundaryDart(bd) or visited_boundary_dart.isMarked(bd)) continue;
+
+                    var has_transition = false;
+                    const first_r = it_vertex_region.value(it_sm.vertex(bd));
+                    var loop_it = it_sm.faceDartIterator(bd);
+                    while (loop_it.next()) |cd| {
+                        visited_boundary_dart.mark(cd);
+                        const cur_v = it_sm.vertex(cd);
+                        const cur_r = it_vertex_region.value(cur_v);
+                        const prev_r = it_vertex_region.value(it_sm.vertex(it_sm.phi_1(cd)));
+                        if (cur_r != prev_r) {
+                            regions.items[cur_r].nb_boundary_arcs += 1;
+                            has_transition = true;
+                        }
+                        if (!vertex_sample.contains(cur_v)) {
+                            const dist = vertex_closest_source_distance.value(cur_v);
+                            if (dist > regions.items[cur_r].farthest_boundary_dist) {
+                                regions.items[cur_r].farthest_boundary_dist = dist;
+                                regions.items[cur_r].farthest_boundary_vertex = cur_v;
+                            }
+                        }
+
+                        const next_r = it_vertex_region.value(it_sm.vertex(it_sm.phi1(cd)));
+                        if (cur_r != next_r) {
+                            const enter_d = it_sm.phi2(cd); // interior dart going next_r -> cur_r
+                            if (!it_sm.isBoundaryDart(enter_d)) {
+                                const f_enter = it_sm.face(enter_d);
+                                const r_opp_enter = it_vertex_region.value(it_sm.vertex(it_sm.phi_1(enter_d)));
+                                if ((r_opp_enter == cur_r or r_opp_enter == next_r) and !visited_2label_face.isMarked(f_enter)) {
+                                    const r0 = cur_r;
+                                    const r1 = next_r;
+                                    var strip_best_v: ?SurfaceMesh.Vertex = null;
+                                    var strip_best_d: f32 = -1.0;
+                                    const enter_verts: [2]SurfaceMesh.Vertex = .{ it_sm.vertex(enter_d), it_sm.vertex(it_sm.phi1(enter_d)) };
+                                    for (enter_verts) |ev| {
+                                        if (!vertex_sample.contains(ev)) {
+                                            const ed = vertex_closest_source_distance.value(ev);
+                                            if (ed > strip_best_d) {
+                                                strip_best_d = ed;
+                                                strip_best_v = ev;
+                                            }
+                                        }
+                                    }
+
+                                    var cur_enter = enter_d;
+                                    while (!it_sm.isBoundaryDart(cur_enter)) {
+                                        const f_cur = it_sm.face(cur_enter);
+                                        const v_opp = it_sm.vertex(it_sm.phi_1(cur_enter));
+                                        const r_opp = it_vertex_region.value(v_opp);
+                                        if (r_opp == r0 or r_opp == r1) {
+                                            if (!visited_2label_face.isMarked(f_cur)) {
+                                                visited_2label_face.mark(f_cur);
+                                                nb_visited_2label_faces += 1;
+                                            }
+                                            if (!vertex_sample.contains(v_opp)) {
+                                                const vd = vertex_closest_source_distance.value(v_opp);
+                                                if (vd > strip_best_d) {
+                                                    strip_best_d = vd;
+                                                    strip_best_v = v_opp;
+                                                }
+                                            }
+                                            cur_enter = if (r_opp == r0)
+                                                it_sm.phi2(it_sm.phi_1(cur_enter))
+                                            else
+                                                it_sm.phi2(it_sm.phi1(cur_enter));
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                    const pair_key: [2]u32 = .{ @min(r0, r1), @max(r0, r1) };
+                                    const gop = try adjacent_pairs.getOrPut(allocator, pair_key);
+                                    if (gop.found_existing) {
+                                        gop.value_ptr.* += 1;
+                                        has_duplicate_adjacency = true;
+                                        invalid_regions.items[r0] = true;
+                                        invalid_regions.items[r1] = true;
+                                    } else {
+                                        gop.value_ptr.* = 1;
+                                    }
+                                    if (strip_best_v) |sbv| {
+                                        const b_gop = try boundary_dup_best.getOrPut(allocator, pair_key);
+                                        if (!b_gop.found_existing or strip_best_d > b_gop.value_ptr.dist) {
+                                            b_gop.value_ptr.* = .{ .vertex = sbv, .dist = strip_best_d };
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!has_transition) {
+                        regions.items[first_r].nb_boundary_arcs += 1;
+                    }
+                }
+            }
+
+            // ------------------------------------------------------------- //
+            // Step C: Validate disk homeomorphism & single-adjacency, and   //
+            //         collect targeted repair candidates if invalid         //
+            // ------------------------------------------------------------- //
+            var has_non_disk = (nb_visited_2label_faces != nb_total_2label_faces);
+
+            // 1. Any unvisited 2-label face belongs to a closed ring of 2-label faces (e.g. a region wrapping
+            //    around a handle or an isolated island with no 3-label Voronoi vertices); target the farthest
+            //    non-sample vertex on each unvisited ring to break it in one insertion.
+            if (nb_visited_2label_faces != nb_total_2label_faces) {
+                var it_f_it = it_sm.faceIterator();
+                while (it_f_it.next()) |f| {
+                    if (visited_2label_face.isMarked(f)) continue;
+                    const d0 = it_sm.dart(f);
+                    const v0 = it_sm.vertex(d0);
+                    const v1 = it_sm.vertex(it_sm.phi1(d0));
+                    const v2 = it_sm.vertex(it_sm.phi_1(d0));
+                    const r0 = it_vertex_region.value(v0);
+                    const r1 = it_vertex_region.value(v1);
+                    const r2 = it_vertex_region.value(v2);
+                    if ((r0 != r1 or r1 != r2) and (r0 == r1 or r1 == r2 or r2 == r0)) {
+                        const other_r = if (r1 != r0) r1 else r2;
+                        invalid_regions.items[r0] = true;
+                        invalid_regions.items[other_r] = true;
+                        const pair_key: [2]u32 = .{ @min(r0, other_r), @max(r0, other_r) };
+                        for ([_]SurfaceMesh.Vertex{ v0, v1, v2 }) |fv| {
+                            if (!vertex_sample.contains(fv)) {
+                                const fd_dist = vertex_closest_source_distance.value(fv);
+                                const l_gop = try closed_loop_best.getOrPut(allocator, pair_key);
+                                if (!l_gop.found_existing or fd_dist > l_gop.value_ptr.dist) {
+                                    l_gop.value_ptr.* = .{ .vertex = fv, .dist = fd_dist };
+                                }
+                            }
+                        }
+                    }
+                }
+                var loop_it = closed_loop_best.iterator();
+                while (loop_it.next()) |entry| {
+                    try candidates.append(allocator, .{
+                        .vertex = entry.value_ptr.vertex,
+                        .priority = 1,
+                        .distance = entry.value_ptr.dist,
+                        .r0 = entry.key_ptr.*[0],
+                        .r1 = entry.key_ptr.*[1],
+                    });
+                }
+            }
+
+            // 2. Monochromatic BFS from each sample vertex to verify c_r = 1 (all |V_r| vertices are reachable
+            //    within region r). Run before Euler candidate emission so disconnected regions always target
+            //    their detached component rather than a vertex in their main component.
+            var has_any_disconnected = false;
+            for (0..nb_regions) |r| {
+                bfs_queue.clearRetainingCapacity();
+                const root = sample_vertices.items[r];
+                bfs_visited.mark(root);
+                try bfs_queue.append(allocator, root);
+
+                var q_idx: usize = 0;
+                while (q_idx < bfs_queue.items.len) : (q_idx += 1) {
+                    const u = bfs_queue.items[q_idx];
+                    var dart_it = it_sm.vertexDartIterator(it_sm.dart(u));
+                    while (dart_it.next()) |d| {
+                        const nv = it_sm.vertex(it_sm.phi1(d));
+                        if (it_vertex_region.value(nv) == r and !bfs_visited.isMarked(nv)) {
+                            bfs_visited.mark(nv);
+                            try bfs_queue.append(allocator, nv);
+                        }
+                    }
+                }
+                if (@as(i64, @intCast(bfs_queue.items.len)) != regions.items[r].nb_vertices) {
+                    invalid_regions.items[r] = true;
+                    region_disconnected.items[r] = true;
+                    has_non_disk = true;
+                    has_any_disconnected = true;
+                }
+            }
+
+            if (has_any_disconnected) {
+                try disconnected_best_v.resize(allocator, nb_regions);
+                @memset(disconnected_best_v.items, null);
+                try disconnected_best_d.resize(allocator, nb_regions);
+                @memset(disconnected_best_d.items, -1.0);
+
+                var it_v_it = it_sm.vertexIterator();
+                while (it_v_it.next()) |v| {
+                    const r = it_vertex_region.value(v);
+                    if (region_disconnected.items[r] and !bfs_visited.isMarked(v) and !vertex_sample.contains(v)) {
+                        const dist = vertex_closest_source_distance.value(v);
+                        if (dist > disconnected_best_d.items[r]) {
+                            disconnected_best_d.items[r] = dist;
+                            disconnected_best_v.items[r] = v;
+                        }
+                    }
+                }
+                for (0..nb_regions) |r| {
+                    if (disconnected_best_v.items[r]) |bv| {
+                        try candidates.append(allocator, .{
+                            .vertex = bv,
+                            .priority = 1,
+                            .distance = disconnected_best_d.items[r],
+                            .r0 = @intCast(r),
+                            .r1 = invalid_index,
+                        });
+                    }
+                }
+            }
+
+            // 3. Per-region Euler characteristic & dual degree checks:
+            //    Each dual region R_r is a compact orientable 2-manifold with boundary that deformation-retracts
+            //    onto K_r = (V_r, E_{rr}, F_{rrr}). Once connected (c_r = 1), χ = V - E + F = 2 - 2g - b = 1
+            //    uniquely forces genus g = 0 and b = 1 boundary loop (homeomorphic to a disk).
+            //    We also reject nb_boundary_arcs > 1, nb_voronoi_vertices == 0, and interior nb_voronoi_edges < 3.
+            for (regions.items, 0..) |reg, r| {
+                const chi = reg.nb_vertices - reg.nb_edges + reg.nb_faces;
+                if (reg.nb_boundary_arcs > 1) {
+                    invalid_regions.items[r] = true;
+                    has_non_disk = true;
+                    if (!region_disconnected.items[r]) {
+                        if (reg.farthest_boundary_vertex orelse reg.farthest_vertex) |bv| {
+                            const d = if (reg.farthest_boundary_vertex != null) reg.farthest_boundary_dist else reg.farthest_dist;
+                            try candidates.append(allocator, .{
+                                .vertex = bv,
+                                .priority = 1,
+                                .distance = d,
+                                .r0 = @intCast(r),
+                                .r1 = invalid_index,
+                            });
+                        }
+                    }
+                } else if (reg.nb_boundary_arcs > 0 and !it_sm.isBoundaryVertex(sample_vertices.items[r])) {
+                    // Enforce that every Voronoi region touching ∂M is centered on a boundary vertex.
+                    invalid_regions.items[r] = true;
+                    has_non_disk = true;
+                    if (!region_disconnected.items[r]) {
+                        if (reg.farthest_boundary_vertex orelse reg.farthest_vertex) |bv| {
+                            const d = if (reg.farthest_boundary_vertex != null) reg.farthest_boundary_dist else reg.farthest_dist;
+                            try candidates.append(allocator, .{
+                                .vertex = bv,
+                                .priority = 1,
+                                .distance = d,
+                                .r0 = @intCast(r),
+                                .r1 = invalid_index,
+                            });
+                        }
+                    }
+                } else if (chi != 1) {
+                    invalid_regions.items[r] = true;
+                    has_non_disk = true;
+                    if (!region_disconnected.items[r]) {
+                        if (reg.farthest_vertex) |fv| {
+                            try candidates.append(allocator, .{
+                                .vertex = fv,
+                                .priority = 1,
+                                .distance = reg.farthest_dist,
+                                .r0 = @intCast(r),
+                                .r1 = invalid_index,
+                            });
+                        }
+                    }
+                } else if (reg.nb_voronoi_vertices == 0 or (reg.nb_boundary_arcs == 0 and reg.nb_voronoi_edges < 3)) {
+                    invalid_regions.items[r] = true;
+                    has_non_disk = true;
+                    if (!region_disconnected.items[r]) {
+                        if (reg.farthest_vertex) |fv| {
+                            try candidates.append(allocator, .{
+                                .vertex = fv,
+                                .priority = 3,
+                                .distance = reg.farthest_dist,
+                                .r0 = @intCast(r),
+                                .r1 = invalid_index,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 4. Duplicate adjacency candidates: among strips separating {r_a, r_b}, insert at the strip whose
+            //    midpoint `repair_vertex` is farthest from existing samples.
+            if (has_duplicate_adjacency) {
+                var pair_it = adjacent_pairs.iterator();
+                while (pair_it.next()) |entry| {
+                    if (entry.value_ptr.* <= 1) continue;
+                    const pair_key = entry.key_ptr.*;
+                    var best_v: ?SurfaceMesh.Vertex = null;
+                    var best_d: f32 = -1.0;
+                    for (voronoi_edges.items) |ve| {
+                        const ve_key: [2]u32 = .{ @min(ve.r0, ve.r1), @max(ve.r0, ve.r1) };
+                        if (ve_key[0] == pair_key[0] and ve_key[1] == pair_key[1]) {
+                            if (ve.repair_vertex) |rv| {
+                                const d = vertex_closest_source_distance.value(rv);
+                                if (d > best_d) {
+                                    best_d = d;
+                                    best_v = rv;
+                                }
+                            }
+                        }
+                    }
+                    if (best_v == null) {
+                        if (boundary_dup_best.get(pair_key)) |bdb| {
+                            best_v = bdb.vertex;
+                            best_d = bdb.dist;
+                        }
+                    }
+                    if (best_v == null) {
+                        const ra = regions.items[pair_key[0]];
+                        const rb = regions.items[pair_key[1]];
+                        if (ra.farthest_vertex) |va| {
+                            best_v = va;
+                            best_d = ra.farthest_dist;
+                        }
+                        if (rb.farthest_vertex) |vb| {
+                            if (rb.farthest_dist > best_d) {
+                                best_v = vb;
+                                best_d = rb.farthest_dist;
+                            }
+                        }
+                    }
+                    if (best_v) |bv| {
+                        try candidates.append(allocator, .{
+                            .vertex = bv,
+                            .priority = 2,
+                            .distance = best_d,
+                            .r0 = pair_key[0],
+                            .r1 = pair_key[1],
+                        });
+                    }
+                }
+            }
+
+            // 5. Exit loop if valid; otherwise apply a repair batch whose insertions exclude each candidate's
+            //    own region(s), all Voronoi-neighboring regions, and any extrinsic 1-ring neighbor regions.
+            if (!has_non_disk and !has_duplicate_adjacency and voronoi_vertices.items.len > 0) {
+                if (total_added_samples > 0) {
+                    zgp_log.info("Voronoi repair added {d} samples in {d} iterations", .{ total_added_samples, repair_iterations });
+                }
+                break;
+            }
+
+            // Build CSR adjacency over Voronoi regions from `adjacent_pairs` and `closed_loop_best`.
+            try region_adj_offsets.resize(allocator, nb_regions + 1);
+            @memset(region_adj_offsets.items, 0);
+            {
+                var pair_it = adjacent_pairs.keyIterator();
+                while (pair_it.next()) |pair_key| {
+                    region_adj_offsets.items[pair_key[0] + 1] += 1;
+                    region_adj_offsets.items[pair_key[1] + 1] += 1;
+                }
+                var loop_it = closed_loop_best.keyIterator();
+                while (loop_it.next()) |pair_key| {
+                    region_adj_offsets.items[pair_key[0] + 1] += 1;
+                    region_adj_offsets.items[pair_key[1] + 1] += 1;
+                }
+            }
+            for (1..nb_regions + 1) |i| {
+                region_adj_offsets.items[i] += region_adj_offsets.items[i - 1];
+            }
+            try region_adj_cursor.resize(allocator, nb_regions);
+            @memcpy(region_adj_cursor.items, region_adj_offsets.items[0..nb_regions]);
+            try region_adj_neighbors.resize(allocator, region_adj_offsets.items[nb_regions]);
+            {
+                var pair_it = adjacent_pairs.keyIterator();
+                while (pair_it.next()) |pair_key| {
+                    const a = pair_key[0];
+                    const b = pair_key[1];
+                    region_adj_neighbors.items[region_adj_cursor.items[a]] = b;
+                    region_adj_cursor.items[a] += 1;
+                    region_adj_neighbors.items[region_adj_cursor.items[b]] = a;
+                    region_adj_cursor.items[b] += 1;
+                }
+                var loop_it = closed_loop_best.keyIterator();
+                while (loop_it.next()) |pair_key| {
+                    const a = pair_key[0];
+                    const b = pair_key[1];
+                    region_adj_neighbors.items[region_adj_cursor.items[a]] = b;
+                    region_adj_cursor.items[a] += 1;
+                    region_adj_neighbors.items[region_adj_cursor.items[b]] = a;
+                    region_adj_cursor.items[b] += 1;
+                }
+            }
+
+            const markRegionAndNeighbors = struct {
+                fn mark(
+                    r: u32,
+                    touched: []bool,
+                    offsets: []const u32,
+                    neighbors: []const u32,
+                ) void {
+                    touched[r] = true;
+                    for (neighbors[offsets[r]..offsets[r + 1]]) |nr| {
+                        touched[nr] = true;
+                    }
+                }
+            }.mark;
+
+            std.mem.sort(RepairCandidate, candidates.items, {}, RepairCandidate.lessThan);
+            for (candidates.items) |cand| {
+                if (total_added_samples + selected_new_vertices.items.len >= max_added_samples) break;
+                if (vertex_sample.contains(cand.vertex)) continue;
+                if (region_touched.items[cand.r0]) continue;
+                if (cand.r1 != invalid_index and region_touched.items[cand.r1]) continue;
+
+                try selected_new_vertices.append(allocator, cand.vertex);
+                markRegionAndNeighbors(cand.r0, region_touched.items, region_adj_offsets.items, region_adj_neighbors.items);
+                if (cand.r1 != invalid_index) {
+                    markRegionAndNeighbors(cand.r1, region_touched.items, region_adj_offsets.items, region_adj_neighbors.items);
+                }
+                var v_dart_it = pd.surface_mesh.vertexDartIterator(pd.surface_mesh.dart(cand.vertex));
+                while (v_dart_it.next()) |d| {
+                    const nv = pd.surface_mesh.vertex(pd.surface_mesh.phi1(d));
+                    region_touched.items[it_vertex_region.value(nv)] = true;
+                }
+            }
+
+            if (selected_new_vertices.items.len == 0) {
+                var it_v_it = it_sm.vertexIterator();
+                while (it_v_it.next()) |v| {
+                    if (invalid_regions.items[it_vertex_region.value(v)]) {
+                        try voronoi_invalid_regions_set.add(v);
+                    }
+                }
+                var nb_invalid_regions: u32 = 0;
+                for (invalid_regions.items) |is_inv| {
+                    if (is_inv) nb_invalid_regions += 1;
+                }
+                zgp_log.err(
+                    "Invalid Voronoi partition after {d} added samples in {d} iterations (limit={d}, non_disk={}, duplicate_adjacency={}, invalid_regions={d}, unvisited_2label_faces={d})",
+                    .{ total_added_samples, repair_iterations, max_added_samples, has_non_disk, has_duplicate_adjacency, nb_invalid_regions, nb_total_2label_faces - nb_visited_2label_faces },
+                );
+                if (has_non_disk) return error.VoronoiRegionNotDisk;
+                if (has_duplicate_adjacency) return error.VoronoiRegionMultipleAdjacency;
+                return error.InvalidSamplesSurfaceMesh;
+            }
+
+            for (selected_new_vertices.items) |new_v| {
+                try addRepairSample(pd, allocator, vertex_position, &sample_vertices, &vertex_sample, voronoi_added_samples_set, new_v, r_rng);
+                total_added_samples += 1;
+            }
+            repair_iterations += 1;
+            try distance.updateMultiSourceDijkstraDistancesAndSources(
+                allocator,
+                it_sm,
+                selected_new_vertices.items,
+                it_edge_length,
+                &vertex_closest_source_distance,
+                &vertex_closest_source_vertex,
+            );
+        }
+
+        // ----------------------------------------------------------------- //
+        // Step D: Build dual triangulation in samples_surface_mesh          //
+        // ----------------------------------------------------------------- //
+        const nb_regions = sample_vertices.items.len;
+        const ssm = pd.samples_surface_mesh.?;
+        // Guard against freeing uninitialized ArrayList slots if an error occurs before `ssm_edge_path.data.fill`.
+        var ssm_edge_paths_initialized = false;
+        errdefer {
+            if (ssm_edge_paths_initialized) {
+                var ep_it = pd.ssm_edge_path.data.iterator();
+                while (ep_it.next()) |elem| {
+                    elem.value_ptr.deinit(allocator);
+                }
+            }
+            ssm.clearRetainingCapacity();
+        }
+
+        // Create one vertex per region/sample in `samples_surface_mesh`.
+        const region_ssm_vertex = try allocator.alloc(SurfaceMesh.Vertex, nb_regions);
+        defer allocator.free(region_ssm_vertex);
+        for (0..nb_regions) |r| {
+            const sample = vertex_sample.values()[r];
+            const vertex = try ssm.addCell(.vertex);
+            pd.ssm_vertex_position.valuePtr(vertex).* = pd.sample_position.value(sample);
+            pd.ssm_vertex_sample.valuePtr(vertex).* = sample;
+            region_ssm_vertex[r] = vertex;
+        }
+
+        // Create one triangular face per 3-label face of `it_sm`, keeping a 1-to-1 dart map from `it_sm` to `ssm`
+        // so Voronoi edges can sew `phi2` directly without an endpoint-pair search.
+        var it_dart_to_ssm_dart: std.AutoHashMapUnmanaged(SurfaceMesh.Dart, SurfaceMesh.Dart) = .empty;
+        defer it_dart_to_ssm_dart.deinit(allocator);
+        try it_dart_to_ssm_dart.ensureTotalCapacity(allocator, @intCast(3 * voronoi_vertices.items.len));
+
+        for (voronoi_vertices.items) |f| {
+            const d0 = it_sm.dart(f);
+            const d1 = it_sm.phi1(d0);
+            const d2 = it_sm.phi1(d1);
+            const r0 = it_vertex_region.value(it_sm.vertex(d0));
+            const r1 = it_vertex_region.value(it_sm.vertex(d1));
+            const r2 = it_vertex_region.value(it_sm.vertex(d2));
+
+            const ssm_d0 = try ssm.addUnboundedFace(3);
+            const ssm_d1 = ssm.phi1(ssm_d0);
+            const ssm_d2 = ssm.phi1(ssm_d1);
+            ssm.setDartCell(ssm_d0, region_ssm_vertex[r0]);
+            ssm.setDartCell(ssm_d1, region_ssm_vertex[r1]);
+            ssm.setDartCell(ssm_d2, region_ssm_vertex[r2]);
+
+            it_dart_to_ssm_dart.putAssumeCapacity(d0, ssm_d0);
+            it_dart_to_ssm_dart.putAssumeCapacity(d1, ssm_d1);
+            it_dart_to_ssm_dart.putAssumeCapacity(d2, ssm_d2);
+        }
+
+        // Sew adjacent dual triangles via `voronoi_edges` (Step B guarantees ssm_d0 is r0 -> r1 and ssm_d1 is r1 -> r0).
+        var nb_boundary_edges: u32 = 0;
+        for (voronoi_edges.items) |ve| {
+            if (ve.end_dart) |end_d| {
+                const ssm_d0 = it_dart_to_ssm_dart.get(ve.start_dart).?;
+                const ssm_d1 = it_dart_to_ssm_dart.get(end_d).?;
+                assert(ssm.vertex(ssm_d0).index == ssm.vertex(ssm.phi1(ssm_d1)).index);
+                assert(ssm.vertex(ssm.phi1(ssm_d0)).index == ssm.vertex(ssm_d1).index);
+                ssm.phi2Sew(ssm_d0, ssm_d1);
+            } else {
+                nb_boundary_edges += 1;
+            }
+        }
+        if (nb_boundary_edges > 0) {
+            const nb_boundary_faces = try ssm.close();
+            zgp_log.info("closed {d} boundary faces in samples_surface_mesh ({d} boundary edges)", .{ nb_boundary_faces, nb_boundary_edges });
+        }
+
+        // Finalize cell orbits: `initCells(.vertex)` is needed to set each vertex's representative dart
+        // (including the CW-most interior dart invariant on boundary vertices if `close()` added boundary faces).
+        try ssm.initCells(.vertex);
+        try ssm.initCells(.edge);
+        try ssm.initCells(.face);
+        pd.ssm_edge_path.data.fill(.empty);
+        ssm_edge_paths_initialized = true;
 
         if (builtin.mode == .debug) {
-            const ok = try pd.samples_surface_mesh.?.checkIntegrity();
+            const ok = try ssm.checkIntegrity();
             if (!ok) {
                 zgp_log.err("Samples SurfaceMesh integrity check failed", .{});
                 return error.InvalidSamplesSurfaceMesh;
             }
         }
 
-        // for each edge of the samples SurfaceMesh, compute the corresponding shortest edge path in the underlying SurfaceMesh
+        // ----------------------------------------------------------------- //
+        // Step E: Compute edge paths via middle vertex (soft region bias)   //
+        // ----------------------------------------------------------------- //
         const shortest_paths_set = try pd.surface_mesh.getOrAddCellSet(.edge, "shortest_paths");
         shortest_paths_set.clear();
-        // the edges of the shortest paths are marked in the underlying SurfaceMesh so that we can compute the triangles of the
-        // underlying SurfaceMesh region enclosed by the 3 shortest edge paths of each face of the samples SurfaceMesh
-        var edge_marker: SurfaceMesh.EdgeMarker = try .init(pd.surface_mesh);
-        defer edge_marker.deinit();
 
-        // ShortestEdgePathContext for computation of shortest edge paths in the underlying SurfaceMesh
         var sep_ctx: distance.ShortestEdgePathContext = try .init(pd.surface_mesh, edge_length);
-        defer sep_ctx.deinit(pd.app_ctx.allocator);
+        defer sep_ctx.deinit(allocator);
 
-        var ssm_e_it = pd.samples_surface_mesh.?.edgeIterator();
-        while (ssm_e_it.next()) |e| {
-            const d = pd.samples_surface_mesh.?.dart(e);
-            const d1 = pd.samples_surface_mesh.?.phi1(d);
-            const s_start = pd.ssm_vertex_sample.value(pd.samples_surface_mesh.?.vertex(d));
-            const s_end = pd.ssm_vertex_sample.value(pd.samples_surface_mesh.?.vertex(d1));
+        var path2_vertex_offset: std.AutoHashMapUnmanaged(u32, usize) = .empty;
+        defer path2_vertex_offset.deinit(allocator);
+
+        // 3-tier soft penalty keeping `start_v -> middle_vertex` inside `r_start` and `middle_vertex -> end_v`
+        // inside `r_end` whenever extrinsically connected, while allowing fallback through `secondary_region` (10x)
+        // or other regions (1000x) if intrinsic flips disconnected a region on `pd.surface_mesh`.
+        const RegionBiasWeight = struct {
+            vertex_region: SurfaceMesh.VertexData(u32),
+            preferred_region: u32,
+            secondary_region: u32,
+            v_start: SurfaceMesh.Vertex,
+            v_end: SurfaceMesh.Vertex,
+
+            fn vertexPenalty(self: @This(), v: SurfaceMesh.Vertex) f32 {
+                if (v.index == self.v_start.index or v.index == self.v_end.index) return 1.0;
+                const r = self.vertex_region.value(v);
+                if (r == self.preferred_region) return 1.0;
+                if (r == self.secondary_region) return 10.0;
+                return 1000.0;
+            }
+
+            pub fn edgeWeight(self: @This(), u: SurfaceMesh.Vertex, v: SurfaceMesh.Vertex, base_weight: f32) f32 {
+                return base_weight * @max(self.vertexPenalty(u), self.vertexPenalty(v));
+            }
+        };
+
+        for (voronoi_edges.items) |ve| {
+            // Orient the stored edge path consistently with `ssm.dart(ssm_edge)` (required by parameterizeSamplePatches).
+            const ssm_edge = ssm.edge(it_dart_to_ssm_dart.get(ve.start_dart).?);
+            const e_dart = ssm.dart(ssm_edge);
+            const s_start = pd.ssm_vertex_sample.value(ssm.vertex(e_dart));
+            const s_end = pd.ssm_vertex_sample.value(ssm.vertex(ssm.phi1(e_dart)));
             const start_v = pd.surface_mesh.vertex(pd.sample_surface_point.value(s_start).type.vertex);
             const end_v = pd.surface_mesh.vertex(pd.sample_surface_point.value(s_end).type.vertex);
-            const path = try sep_ctx.shortestEdgePathBetweenVertices(
-                pd.app_ctx.allocator,
-                start_v,
-                end_v,
-            );
-            for (path.items) |pathd| {
-                const edge = pd.surface_mesh.edge(pathd);
-                try shortest_paths_set.add(edge);
-                edge_marker.mark(edge);
+            const r_start = it_vertex_region.value(start_v);
+            const r_end = it_vertex_region.value(end_v);
+
+            var combined_path: std.ArrayList(SurfaceMesh.Dart) = .empty;
+            errdefer combined_path.deinit(allocator);
+
+            // For boundary edges of `ssm` connecting two boundary samples, trace directly along ∂M
+            // (with interior on the left via SurfaceMesh's CW-most interior dart invariant) so `ssm` coincides with ∂M.
+            if (ve.end_dart == null and pd.surface_mesh.isBoundaryVertex(start_v) and pd.surface_mesh.isBoundaryVertex(end_v)) {
+                var cur_v = start_v;
+                var steps: u32 = 0;
+                while (cur_v.index != end_v.index and steps <= pd.surface_mesh.nb_boundary_darts) : (steps += 1) {
+                    const bd_int = pd.surface_mesh.dart(cur_v);
+                    assert(pd.surface_mesh.isBoundaryDart(pd.surface_mesh.phi2(bd_int)));
+                    try combined_path.append(allocator, bd_int);
+                    cur_v = pd.surface_mesh.vertex(pd.surface_mesh.phi1(bd_int));
+                }
+                if (cur_v.index != end_v.index) {
+                    combined_path.clearRetainingCapacity();
+                }
             }
-            pd.ssm_edge_path.valuePtr(e).* = path;
+
+            if (combined_path.items.len == 0) {
+                var path1 = try sep_ctx.shortestEdgePathBetweenVerticesWeighted(
+                    allocator,
+                    start_v,
+                    ve.middle_vertex,
+                    RegionBiasWeight{
+                        .vertex_region = it_vertex_region,
+                        .preferred_region = r_start,
+                        .secondary_region = r_end,
+                        .v_start = start_v,
+                        .v_end = ve.middle_vertex,
+                    },
+                );
+                defer path1.deinit(allocator);
+
+                var path2 = try sep_ctx.shortestEdgePathBetweenVerticesWeighted(
+                    allocator,
+                    ve.middle_vertex,
+                    end_v,
+                    RegionBiasWeight{
+                        .vertex_region = it_vertex_region,
+                        .preferred_region = r_end,
+                        .secondary_region = r_start,
+                        .v_start = ve.middle_vertex,
+                        .v_end = end_v,
+                    },
+                );
+                defer path2.deinit(allocator);
+
+                // Concatenate `path1` (start_v -> middle_vertex) and `path2` (middle_vertex -> end_v) with loop erasure:
+                // find the first vertex along `path1` that also appears in `path2` and splice there, eliminating any
+                // backtracking hairpin around `middle_vertex` so the resulting edge path is strictly simple.
+                if (path1.items.len == 0) {
+                    combined_path = path2;
+                    path2 = .empty; // transfer ownership so defer path2.deinit is a no-op
+                } else if (path2.items.len == 0) {
+                    combined_path = path1;
+                    path1 = .empty;
+                } else {
+                    path2_vertex_offset.clearRetainingCapacity();
+                    try path2_vertex_offset.put(allocator, ve.middle_vertex.index, 0);
+                    for (path2.items, 0..) |d, j| {
+                        try path2_vertex_offset.put(allocator, pd.surface_mesh.vertex(pd.surface_mesh.phi1(d)).index, j + 1);
+                    }
+
+                    var splice_i: usize = path1.items.len;
+                    var splice_j: usize = 0;
+                    if (path2_vertex_offset.get(start_v.index)) |j| {
+                        splice_i = 0;
+                        splice_j = j;
+                    } else {
+                        for (path1.items, 0..) |d, k| {
+                            const v_idx = pd.surface_mesh.vertex(pd.surface_mesh.phi1(d)).index;
+                            if (path2_vertex_offset.get(v_idx)) |j| {
+                                splice_i = k + 1;
+                                splice_j = j;
+                                break;
+                            }
+                        }
+                    }
+
+                    try combined_path.ensureTotalCapacity(allocator, splice_i + (path2.items.len - splice_j));
+                    combined_path.appendSliceAssumeCapacity(path1.items[0..splice_i]);
+                    combined_path.appendSliceAssumeCapacity(path2.items[splice_j..]);
+                }
+            }
+
+            for (combined_path.items) |pathd| {
+                try shortest_paths_set.add(pd.surface_mesh.edge(pathd));
+            }
+            pd.ssm_edge_path.valuePtr(ssm_edge).* = combined_path;
         }
         pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(pd.surface_mesh, .edge, shortest_paths_set);
-        pd.app_ctx.view.requestRedraw();
 
         const elapsed: f64 = @floatFromInt(std.Io.Timestamp.untilNow(t, pd.app_ctx.io, .real).nanoseconds);
         zgp_log.info("Samples SurfaceMesh computed in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
@@ -483,131 +1473,141 @@ const ParameterizationData = struct {
 
     fn parameterizeSamplePatches(
         pd: *ParameterizationData,
+        vertex_position: SurfaceMesh.VertexData(Vec3f),
+        slim_config: parameterization.SlimConfig,
     ) !void {
         if (pd.samples_surface_mesh == null) {
             return error.SamplesNotConnected;
         }
+        if (pd.it_ctx == null) {
+            return error.IntrinsicTriangulationNotInitialized;
+        }
+
+        const allocator = pd.app_ctx.allocator;
+        const sm = pd.surface_mesh;
+        const ssm = pd.samples_surface_mesh.?;
+        const it_ctx = &pd.it_ctx.?;
+        const it_sm = it_ctx.intrinsic_surface_mesh;
 
         if (!pd.uv_computed) {
-            pd.triangle_dart = try pd.surface_mesh.addData(.face, SurfaceMesh.Dart, "triangle_dart");
-            pd.triangle_uvs = try pd.surface_mesh.addData(.face, TriangleUVs, "triangle_uvs");
+            pd.triangle_dart = try sm.addData(.face, SurfaceMesh.Dart, "triangle_dart");
+            pd.triangle_uvs = try sm.addData(.face, TriangleUVs, "triangle_uvs");
         }
 
         const t = std.Io.Timestamp.now(pd.app_ctx.io, .real);
 
         // init the triangle canonical Dart & UVs data
-        var sm_f_it = pd.surface_mesh.faceIterator();
+        var sm_f_it = sm.faceIterator();
         while (sm_f_it.next()) |f| {
-            pd.triangle_dart.valuePtr(f).* = pd.surface_mesh.dart(f);
+            pd.triangle_dart.valuePtr(f).* = sm.dart(f);
             pd.triangle_uvs.valuePtr(f).* = .init();
         }
 
-        // storage for the UV coordinates of the vertices of the patch currently being processed, in the tangent
-        // space of its origin vertex; reused (and fully overwritten before being read) for each patch
-        var current_patch_uv = try pd.surface_mesh.addData(.vertex, Vec2f, "__current_patch_uv");
-        defer pd.surface_mesh.removeData(current_patch_uv);
-        // storage for the distance of the vertices of the patch currently being processed to the boundary of the patch; reused (and fully overwritten before being read) for each patch
-        var current_patch_distance_to_boundary = try pd.surface_mesh.addData(.vertex, f32, "__current_patch_distance_to_boundary");
-        defer pd.surface_mesh.removeData(current_patch_distance_to_boundary);
+        const PatchJob = struct {
+            ssm_v: SurfaceMesh.Vertex,
+            sample: u32,
+            origin_v: SurfaceMesh.Vertex,
+            patch: parameterization.PatchMesh,
+            faces: []SurfaceMesh.Face,
+            local_to_global_v: []SurfaceMesh.Vertex,
+            boundary_segments_local: [][2]u32,
 
-        // this data is used to store the incoming dart for each vertex in the shortest path tree
-        // a null value indicates a vertex that has not been reached yet
-        var incoming_dart = try pd.it_ctx.?.intrinsic_surface_mesh.addData(.vertex, ?SurfaceMesh.Dart, "__incoming_dart");
-        defer pd.it_ctx.?.intrinsic_surface_mesh.removeData(incoming_dart);
-
-        // Priority queue type for darts of the SurfaceMesh to expand from, ordered by their distance from the origin vertex
-        const DartInfo = struct {
-            const DartInfo = @This();
-            dart: SurfaceMesh.Dart,
-            distance: f32, // distance, as a sum of edge lengths, from the origin vertex to the vertex pointed to by the dart
-            uv: Vec2f, // UV coordinate of the vertex of the dart in the patch of the origin vertex
-            global_angle: f32, // angle formed by the edge of the dart w.r.t. the tangent space of the origin vertex
-            pub fn cmp(_: void, a: DartInfo, b: DartInfo) std.math.Order {
-                const distance_order = std.math.order(a.distance, b.distance);
-                if (distance_order != .eq) return distance_order;
-                // tie-breaker: use Dart indices to have a deterministic order
-                return std.math.order(a.dart, b.dart);
+            fn deinit(job: *@This(), alloc: std.mem.Allocator) void {
+                job.patch.deinit(alloc);
+                alloc.free(job.faces);
+                alloc.free(job.local_to_global_v);
+                alloc.free(job.boundary_segments_local);
             }
         };
-        const DartQueue = std.PriorityQueue(DartInfo, void, DartInfo.cmp);
 
-        // the dart queue used to expand the shortest path tree from the origin vertex
-        var dart_queue: DartQueue = .empty;
-        defer dart_queue.deinit(pd.app_ctx.allocator);
+        const PatchResult = struct {
+            uvs: []Vec2f = &.{},
+            boundary_dists: []f32 = &.{},
+            status: parameterization.PatchStatus = .non_disk_fallback,
+            slim_iterations: u32 = 0,
+            err: ?anyerror = null,
 
-        // the set of vertex indices (in the underlying SurfaceMesh) that belong to the patch of the origin vertex,
-        // established during the flood fill over the faces of the underlying SurfaceMesh (see below)
-        // vertices are progressively removed from this set as their UV coordinates are computed and the expansion is stopped when the set is empty
-        // this design is due to the fact that the UV coordinates are computed on the intrinsic triangulation which does not share the same connectivity
-        var patch_vertex_indices_set: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
-        defer patch_vertex_indices_set.deinit(pd.app_ctx.allocator);
-        // the list of vertices (in the underlying SurfaceMesh) that belong to the patch of the origin vertex
-        // built progressively while removing vertices from the patch_vertex_indices_set as their UV coordinates are computed
-        // used afterwards to compute the distance of each vertex of the patch to the boundary of the patch
-        var patch_vertices: std.ArrayList(SurfaceMesh.Vertex) = .empty;
-        defer patch_vertices.deinit(pd.app_ctx.allocator);
-        // the set of edge indices (in the underlying SurfaceMesh) that bound the patch
-        // built from the edge paths registered on the edges of the samples SurfaceMesh that are opposite to the origin vertex in each of its incident faces
-        // used to delimit the flood fill over the faces of the underlying SurfaceMesh that belong to the patch of the origin vertex
-        var patch_boundary_edge_indices: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
-        defer patch_boundary_edge_indices.deinit(pd.app_ctx.allocator);
-        // the list of segments (pairs of vertices in the underlying SurfaceMesh) that bound the patch (built alongside the patch_boundary_edge_indices)
-        // used to compute the distance of each vertex of the patch to the boundary of the patch
-        var patch_boundary_segments: std.ArrayList([2]SurfaceMesh.Vertex) = .empty;
-        defer patch_boundary_segments.deinit(pd.app_ctx.allocator);
-        // the queue and marker used to flood fill the faces of the underlying SurfaceMesh that belong to the patch
-        // used to establish the set of vertices that belong to the patch, starting from the faces incident to the origin vertex
-        var patch_faces: std.ArrayList(SurfaceMesh.Face) = .empty;
-        defer patch_faces.deinit(pd.app_ctx.allocator);
-        var patch_faces_visited: SurfaceMesh.FaceMarker = try .init(pd.surface_mesh);
-        defer patch_faces_visited.deinit();
+            fn deinit(res: *@This(), alloc: std.mem.Allocator) void {
+                if (res.uvs.len > 0) alloc.free(res.uvs);
+                if (res.boundary_dists.len > 0) alloc.free(res.boundary_dists);
+            }
+        };
 
-        var problematic_faces = try pd.surface_mesh.getOrAddCellSet(.face, "problematic_faces");
+        var jobs: std.ArrayList(PatchJob) = .empty;
+        defer {
+            for (jobs.items) |*job| job.deinit(allocator);
+            jobs.deinit(allocator);
+        }
+
+        var problematic_faces = try sm.getOrAddCellSet(.face, "problematic_faces");
         problematic_faces.clear();
-        var problematic_vertices = try pd.surface_mesh.getOrAddCellSet(.vertex, "problematic_vertices");
+        var problematic_vertices = try sm.getOrAddCellSet(.vertex, "problematic_vertices");
         problematic_vertices.clear();
 
-        var ssm_v_it = pd.samples_surface_mesh.?.vertexIterator();
+        // ----------------------------------------------------------------- //
+        // Stage 1: Sequential patch extraction & slot registration          //
+        // ----------------------------------------------------------------- //
+        var patch_boundary_edge_indices: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
+        defer patch_boundary_edge_indices.deinit(allocator);
+        var patch_boundary_segments_global: std.ArrayList([2]SurfaceMesh.Vertex) = .empty;
+        defer patch_boundary_segments_global.deinit(allocator);
+        var patch_faces: std.ArrayList(SurfaceMesh.Face) = .empty;
+        defer patch_faces.deinit(allocator);
+        var patch_faces_visited: SurfaceMesh.FaceMarker = try .init(sm);
+        defer patch_faces_visited.deinit();
+
+        var local_to_global_v: std.ArrayList(SurfaceMesh.Vertex) = .empty;
+        defer local_to_global_v.deinit(allocator);
+        var global_to_local: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+        defer global_to_local.deinit(allocator);
+
+        var ssm_v_it = ssm.vertexIterator();
         while (ssm_v_it.next()) |ssm_v| {
             const sample = pd.ssm_vertex_sample.value(ssm_v);
-            const origin_v = pd.surface_mesh.vertex(pd.sample_surface_point.value(sample).type.vertex);
+            const origin_v = sm.vertex(pd.sample_surface_point.value(sample).type.vertex);
 
-            // collect the edges that delimit the patch of the underlying SurfaceMesh that will be parameterized around the origin vertex
+            // Collect the extrinsic edges that delimit the 1-ring patch around origin_v.
             patch_boundary_edge_indices.clearRetainingCapacity();
-            patch_boundary_segments.clearRetainingCapacity();
+            patch_boundary_segments_global.clearRetainingCapacity();
             {
-                var dart_it = pd.samples_surface_mesh.?.vertexDartIterator(pd.samples_surface_mesh.?.dart(ssm_v));
-                while (dart_it.next()) |d| {
-                    const d1 = pd.samples_surface_mesh.?.phi1(d);
-                    const edge_path = pd.ssm_edge_path.value(pd.samples_surface_mesh.?.edge(d1));
-                    for (edge_path.items) |dart| {
-                        try patch_boundary_edge_indices.put(pd.app_ctx.allocator, pd.surface_mesh.edge(dart).index, {});
-                        try patch_boundary_segments.append(pd.app_ctx.allocator, .{
-                            pd.surface_mesh.vertex(dart),
-                            pd.surface_mesh.vertex(pd.surface_mesh.phi1(dart)),
-                        });
+                const appendPath = struct {
+                    fn call(
+                        alloc: std.mem.Allocator,
+                        surf: *const SurfaceMesh,
+                        edge_path: std.ArrayList(SurfaceMesh.Dart),
+                        edge_set: *std.AutoArrayHashMapUnmanaged(u32, void),
+                        segs: *std.ArrayList([2]SurfaceMesh.Vertex),
+                    ) !void {
+                        for (edge_path.items) |dart| {
+                            try edge_set.put(alloc, surf.edge(dart).index, {});
+                            try segs.append(alloc, .{
+                                surf.vertex(dart),
+                                surf.vertex(surf.phi1(dart)),
+                            });
+                        }
                     }
+                }.call;
+
+                var dart_it = ssm.vertexDartIterator(ssm.dart(ssm_v));
+                while (dart_it.next()) |d| {
+                    if (ssm.isBoundaryDart(d)) continue;
+                    const d1 = ssm.phi1(d);
+                    try appendPath(allocator, sm, pd.ssm_edge_path.value(ssm.edge(d1)), &patch_boundary_edge_indices, &patch_boundary_segments_global);
                 }
             }
-            // flood fill the faces of the underlying SurfaceMesh, starting from the faces incident to the origin vertex
-            // and without crossing the boundary edges collected above, to establish the list of vertices that belong to the patch
-            // and register the sample in each triangle of the patch
-            // WARNING: in some degenerate cases, in a samples SurfaceMesh triangle ABC, the shortest path from A to C may completely overlap with the shortest path from A to B and B to C (the shortest path from A to C goes through B)
-            // in these cases, the triangle ABC has an empty region in the underlying SurfaceMesh, and some triangles incident to the origin vertex actually do not belong to the patch of the origin vertex
-            // and the flood fill will not be bounded by the boundary edges and will go over the whole mesh
-            patch_vertex_indices_set.clearRetainingCapacity();
-            patch_vertices.clearRetainingCapacity();
+
+            // Flood-fill extrinsic faces from origin_v without crossing boundary edges.
             patch_faces.clearRetainingCapacity();
             {
                 var problematic = false;
-                var origin_dart_it = pd.surface_mesh.vertexDartIterator(pd.surface_mesh.dart(origin_v));
+                var origin_dart_it = sm.vertexDartIterator(sm.dart(origin_v));
                 while (origin_dart_it.next()) |d| {
-                    const f = pd.surface_mesh.face(d);
+                    if (sm.isBoundaryDart(d)) continue;
+                    const f = sm.face(d);
                     if (!patch_faces_visited.isMarked(f)) {
                         patch_faces_visited.mark(f);
-                        try patch_faces.append(pd.app_ctx.allocator, f);
+                        try patch_faces.append(allocator, f);
                         pd.triangle_uvs.valuePtr(f).registerSample(sample) catch {
-                            // std.debug.print("Error registering sample {d} in triangle {d}: {}\n", .{ sample, f.index(), err });
                             try problematic_faces.add(f);
                             problematic = true;
                         };
@@ -616,18 +1616,20 @@ const ParameterizationData = struct {
                 var i: usize = 0;
                 while (i < patch_faces.items.len) : (i += 1) {
                     const f = patch_faces.items[i];
-                    var face_dart_it = pd.surface_mesh.faceDartIterator(pd.surface_mesh.dart(f));
+                    var face_dart_it = sm.faceDartIterator(sm.dart(f));
                     while (face_dart_it.next()) |d| {
-                        try patch_vertex_indices_set.put(pd.app_ctx.allocator, pd.surface_mesh.vertex(d).index, {});
-                        if (patch_boundary_edge_indices.contains(pd.surface_mesh.edge(d).index)) {
-                            continue; // do not cross a patch boundary edge
+                        if (patch_boundary_edge_indices.contains(sm.edge(d).index)) {
+                            continue;
                         }
-                        const nf = pd.surface_mesh.face(pd.surface_mesh.phi2(d));
+                        const d2 = sm.phi2(d);
+                        if (sm.isBoundaryDart(d2)) {
+                            continue;
+                        }
+                        const nf = sm.face(d2);
                         if (!patch_faces_visited.isMarked(nf)) {
                             patch_faces_visited.mark(nf);
-                            try patch_faces.append(pd.app_ctx.allocator, nf);
+                            try patch_faces.append(allocator, nf);
                             pd.triangle_uvs.valuePtr(nf).registerSample(sample) catch {
-                                // std.debug.print("Error registering sample {d} in triangle {d}: {}\n", .{ sample, nf.index(), err });
                                 try problematic_faces.add(nf);
                                 problematic = true;
                             };
@@ -637,157 +1639,450 @@ const ParameterizationData = struct {
                 if (problematic and patch_faces.items.len > 1000) {
                     try problematic_vertices.add(origin_v);
                 }
-                // unmark the visited faces so the marker can be reused for the next origin vertex
                 for (patch_faces.items) |f| {
                     patch_faces_visited.unmark(f);
                 }
-                // the origin vertex is never popped from the shortest path tree expansion below, so remove it now
-                _ = patch_vertex_indices_set.swapRemove(origin_v.index);
-                try patch_vertices.append(pd.app_ctx.allocator, origin_v);
             }
 
-            // initialize the queue with the darts outgoing from the origin vertex
-            dart_queue.clearRetainingCapacity();
-            {
-                const origin_v_angle_sum = pd.it_ctx.?.extrinsic_vertex_angle_sum.value(origin_v);
-                var dart_it = pd.it_ctx.?.intrinsic_surface_mesh.vertexDartIterator(pd.it_ctx.?.intrinsic_surface_mesh.dart(origin_v));
-                while (dart_it.next()) |d| {
-                    try dart_queue.push(
-                        pd.app_ctx.allocator,
-                        .{
+            if (patch_faces.items.len == 0) continue;
+
+            var patch_mesh = try parameterization.PatchMesh.initFromExtrinsicFaces(
+                allocator,
+                sm,
+                vertex_position,
+                patch_faces.items,
+                origin_v,
+                &local_to_global_v,
+                &global_to_local,
+            );
+            errdefer patch_mesh.deinit(allocator);
+
+            const faces_owned = try allocator.dupe(SurfaceMesh.Face, patch_faces.items);
+            errdefer allocator.free(faces_owned);
+
+            const l2g_owned = try allocator.dupe(SurfaceMesh.Vertex, local_to_global_v.items);
+            errdefer allocator.free(l2g_owned);
+
+            var bdry_segs_local: std.ArrayList([2]u32) = try .initCapacity(allocator, patch_boundary_segments_global.items.len);
+            errdefer bdry_segs_local.deinit(allocator);
+            for (patch_boundary_segments_global.items) |seg| {
+                const l0 = global_to_local.get(seg[0].index) orelse continue;
+                const l1 = global_to_local.get(seg[1].index) orelse continue;
+                bdry_segs_local.appendAssumeCapacity(.{ l0, l1 });
+            }
+            const bdry_segs_owned = try bdry_segs_local.toOwnedSlice(allocator);
+            errdefer allocator.free(bdry_segs_owned);
+
+            try jobs.append(allocator, .{
+                .ssm_v = ssm_v,
+                .sample = sample,
+                .origin_v = origin_v,
+                .patch = patch_mesh,
+                .faces = faces_owned,
+                .local_to_global_v = l2g_owned,
+                .boundary_segments_local = bdry_segs_owned,
+            });
+        }
+
+        // ----------------------------------------------------------------- //
+        // Stage 2: Parallel log-map warm start + Tutte/SLIM + dist-to-bdry  //
+        // ----------------------------------------------------------------- //
+        const results = try allocator.alloc(PatchResult, jobs.items.len);
+        @memset(results, .{});
+        defer {
+            for (results) |*res| res.deinit(allocator);
+            allocator.free(results);
+        }
+
+        const DartInfo = struct {
+            const DartInfo = @This();
+            dart: SurfaceMesh.Dart,
+            distance: f32,
+            uv: [2]f64,
+            global_angle: f64,
+            pub fn cmp(_: void, a: DartInfo, b: DartInfo) std.math.Order {
+                const distance_order = std.math.order(a.distance, b.distance);
+                if (distance_order != .eq) return distance_order;
+                return std.math.order(a.dart, b.dart);
+            }
+        };
+        const DartQueue = std.PriorityQueue(DartInfo, void, DartInfo.cmp);
+
+        const DistInfo = struct {
+            const DistInfo = @This();
+            v: SurfaceMesh.Vertex,
+            distance: f32,
+            pub fn cmp(_: void, a: DistInfo, b: DistInfo) std.math.Order {
+                const distance_order = std.math.order(a.distance, b.distance);
+                if (distance_order != .eq) return distance_order;
+                return std.math.order(a.v.index, b.v.index);
+            }
+        };
+        const DistQueue = std.PriorityQueue(DistInfo, void, DistInfo.cmp);
+
+        const WorkerContext = struct {
+            allocator: std.mem.Allocator,
+            it_ctx: *const intrinsic_triangulation.ITContext,
+            it_sm: *const SurfaceMesh,
+            slim_config: parameterization.SlimConfig,
+            jobs: []const PatchJob,
+            results: []PatchResult,
+            next_job: *std.atomic.Value(usize),
+
+            fn run(ctx: *const @This()) void {
+                var scratch_arena = std.heap.ArenaAllocator.init(ctx.allocator);
+                defer scratch_arena.deinit();
+
+                var dart_queue: DartQueue = .empty;
+                defer dart_queue.deinit(ctx.allocator);
+                var dist_queue: DistQueue = .empty;
+                defer dist_queue.deinit(ctx.allocator);
+                var visited_it: std.AutoHashMapUnmanaged(u32, void) = .empty;
+                defer visited_it.deinit(ctx.allocator);
+                var patch_g2l: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+                defer patch_g2l.deinit(ctx.allocator);
+                var uv_f64: std.ArrayList([2]f64) = .empty;
+                defer uv_f64.deinit(ctx.allocator);
+                var d_center_f64: std.ArrayList(f64) = .empty;
+                defer d_center_f64.deinit(ctx.allocator);
+                var d_boundary_f64: std.ArrayList(f64) = .empty;
+                defer d_boundary_f64.deinit(ctx.allocator);
+                var rim_verts: std.ArrayList(u32) = .empty;
+                defer rim_verts.deinit(ctx.allocator);
+
+                while (true) {
+                    const job_idx = ctx.next_job.fetchAdd(1, .monotonic);
+                    if (job_idx >= ctx.jobs.len) break;
+
+                    _ = scratch_arena.reset(.retain_capacity);
+                    const job = &ctx.jobs[job_idx];
+                    const res = &ctx.results[job_idx];
+
+                    processJob(
+                        ctx.allocator,
+                        scratch_arena.allocator(),
+                        ctx.it_ctx,
+                        ctx.it_sm,
+                        ctx.slim_config,
+                        job,
+                        res,
+                        &dart_queue,
+                        &dist_queue,
+                        &visited_it,
+                        &patch_g2l,
+                        &uv_f64,
+                        &d_center_f64,
+                        &d_boundary_f64,
+                        &rim_verts,
+                    ) catch |err| {
+                        res.err = err;
+                    };
+                }
+            }
+
+            fn processJob(
+                alloc: std.mem.Allocator,
+                scratch_alloc: std.mem.Allocator,
+                it_c: *const intrinsic_triangulation.ITContext,
+                it_surf: *const SurfaceMesh,
+                config: parameterization.SlimConfig,
+                job: *const PatchJob,
+                res: *PatchResult,
+                dart_queue: *DartQueue,
+                dist_queue: *DistQueue,
+                visited_it: *std.AutoHashMapUnmanaged(u32, void),
+                patch_g2l: *std.AutoHashMapUnmanaged(u32, u32),
+                uv_f64: *std.ArrayList([2]f64),
+                d_center_f64: *std.ArrayList(f64),
+                d_boundary_f64: *std.ArrayList(f64),
+                rim_verts: *std.ArrayList(u32),
+            ) !void {
+                const nb_v = job.patch.nb_vertices;
+                try uv_f64.resize(alloc, nb_v);
+                @memset(uv_f64.items, .{ 0.0, 0.0 });
+                try d_center_f64.resize(alloc, nb_v);
+                @memset(d_center_f64.items, 0.0);
+
+                patch_g2l.clearRetainingCapacity();
+                try patch_g2l.ensureTotalCapacity(alloc, nb_v);
+                for (job.local_to_global_v, 0..) |gv, li| {
+                    patch_g2l.putAssumeCapacity(gv.index, @intCast(li));
+                }
+
+                // Compute intrinsic Delaunay Dijkstra log-map and center distances on local patch vertices.
+                visited_it.clearRetainingCapacity();
+                dart_queue.clearRetainingCapacity();
+
+                try visited_it.put(alloc, job.origin_v.index, {});
+                uv_f64.items[job.patch.origin_local] = .{ 0.0, 0.0 };
+                d_center_f64.items[job.patch.origin_local] = 0.0;
+                var remaining_patch_vertices: usize = nb_v - 1;
+
+                if (remaining_patch_vertices > 0) {
+                    var dart_it = it_surf.vertexDartIterator(it_surf.dart(job.origin_v));
+                    while (dart_it.next()) |d| {
+                        try dart_queue.push(alloc, .{
                             .dart = d,
-                            .distance = pd.it_ctx.?.intrinsic_edge_length.value(pd.it_ctx.?.intrinsic_surface_mesh.edge(d)),
+                            .distance = it_c.intrinsic_edge_length.value(it_surf.edge(d)),
                             .uv = .{ 0.0, 0.0 },
-                            .global_angle = pd.it_ctx.?.intrinsic_halfedge_extrinsic_sp_angle.data.value(d) / origin_v_angle_sum * std.math.tau,
-                        },
-                    );
-                }
-                current_patch_uv.valuePtr(origin_v).* = .{ 0.0, 0.0 };
-            }
+                            .global_angle = it_c.normalizedHalfedgeAngle(d),
+                        });
+                    }
 
-            incoming_dart.data.fill(null);
-            while (dart_queue.pop()) |d_info| {
-                const pointed_v = pd.it_ctx.?.intrinsic_surface_mesh.vertex(pd.it_ctx.?.intrinsic_surface_mesh.phi1(d_info.dart));
-                // if the pointed vertex has already been reached, or is the origin vertex, skip it
-                if (incoming_dart.value(pointed_v) != null or pointed_v.index == origin_v.index) {
-                    continue;
-                }
-                // the queue is ordered by distance, so the first time we reach a vertex is the shortest path to it
-                incoming_dart.valuePtr(pointed_v).* = d_info.dart;
+                    while (dart_queue.pop()) |d_info| {
+                        const pointed_v = it_surf.vertex(it_surf.phi1(d_info.dart));
+                        const gop = try visited_it.getOrPut(alloc, pointed_v.index);
+                        if (gop.found_existing) continue;
 
-                // the UV coordinate of pointed_v is the UV coordinate of v + the vector from v to pointed_v in the tangent space of the origin vertex
-                const l = pd.it_ctx.?.intrinsic_edge_length.value(pd.it_ctx.?.intrinsic_surface_mesh.edge(d_info.dart));
-                const uv = vec.add(d_info.uv, .{
-                    l * std.math.cos(d_info.global_angle),
-                    l * std.math.sin(d_info.global_angle),
-                });
+                        const l: f64 = @floatCast(it_c.intrinsic_edge_length.value(it_surf.edge(d_info.dart)));
+                        const uv = [2]f64{
+                            d_info.uv[0] + l * @cos(d_info.global_angle),
+                            d_info.uv[1] + l * @sin(d_info.global_angle),
+                        };
 
-                // the UV coordinate is only recorded if the vertex belongs to the patch of the origin vertex;
-                // the patch is completely covered when all of its vertices have been reached, and the expansion can then stop
-                if (patch_vertex_indices_set.swapRemove(pointed_v.index)) { // return true if the vertex was in the set and has been removed
-                    try patch_vertices.append(pd.app_ctx.allocator, pointed_v);
-                    current_patch_uv.valuePtr(pointed_v).* = uv;
-                    if (patch_vertex_indices_set.count() == 0) {
-                        break; // all vertices of the patch have been reached, we can stop the expansion
+                        if (patch_g2l.get(pointed_v.index)) |li| {
+                            uv_f64.items[li] = uv;
+                            d_center_f64.items[li] = @floatCast(d_info.distance);
+                            remaining_patch_vertices -= 1;
+                            if (remaining_patch_vertices == 0) break;
+                        }
+
+                        const a_prev = it_c.normalizedHalfedgeAngle(it_surf.phi2(d_info.dart));
+
+                        var out_it = it_surf.vertexDartIterator(it_surf.dart(pointed_v));
+                        while (out_it.next()) |out_d| {
+                            const nv = it_surf.vertex(it_surf.phi1(out_d));
+                            if (visited_it.contains(nv.index)) continue;
+
+                            const a = it_c.normalizedHalfedgeAngle(out_d);
+                            const delta_a = a - a_prev;
+                            try dart_queue.push(alloc, .{
+                                .dart = out_d,
+                                .distance = d_info.distance + it_c.intrinsic_edge_length.value(it_surf.edge(out_d)),
+                                .uv = uv,
+                                .global_angle = @mod(d_info.global_angle + delta_a + std.math.pi, std.math.tau),
+                            });
+                        }
                     }
                 }
-                // otherwise, enqueue the edges outgoing from pointed_v
-                var dart_it = pd.it_ctx.?.intrinsic_surface_mesh.vertexDartIterator(pd.it_ctx.?.intrinsic_surface_mesh.dart(pointed_v));
-                // a_prev is the angle of the edge from pointed_v to v (i.e. looking back in the shortest path towards the origin vertex)
-                // in the local tangent space of pointed_v
-                const pointed_v_angle_sum = pd.it_ctx.?.extrinsic_vertex_angle_sum.value(pointed_v);
-                const a_prev = pd.it_ctx.?.intrinsic_halfedge_extrinsic_sp_angle.data.value(pd.it_ctx.?.intrinsic_surface_mesh.phi2(d_info.dart)) / pointed_v_angle_sum * std.math.tau;
-                while (dart_it.next()) |out_d| {
-                    const nv = pd.it_ctx.?.intrinsic_surface_mesh.vertex(pd.it_ctx.?.intrinsic_surface_mesh.phi1(out_d));
-                    // if the neighbor vertex across the edge has already been reached, skip it
-                    if (incoming_dart.value(nv) != null) {
-                        continue;
+
+                // Multi-source Dijkstra from the patch's interior rim vertices on M_IT for center-biased SLIM weights.
+                const use_center_bias = job.patch.is_disk and config.boundary_weight_min < 1.0 - 1e-12 and job.boundary_segments_local.len > 0;
+                var d_center_slice: ?[]const f64 = null;
+                var d_boundary_slice: ?[]const f64 = null;
+                if (use_center_bias) {
+                    try d_boundary_f64.resize(alloc, nb_v);
+                    @memset(d_boundary_f64.items, 0.0);
+
+                    visited_it.clearRetainingCapacity();
+                    dist_queue.clearRetainingCapacity();
+                    rim_verts.clearRetainingCapacity();
+
+                    for (job.boundary_segments_local) |seg| {
+                        inline for (seg) |rv| {
+                            const gv = job.local_to_global_v[rv];
+                            const gop = try visited_it.getOrPut(alloc, gv.index);
+                            if (!gop.found_existing) {
+                                try rim_verts.append(alloc, rv);
+                            }
+                        }
                     }
-                    // a is the angle of the edge from pointed_v to nv in the local tangent space of pointed_v
-                    const a = pd.it_ctx.?.intrinsic_halfedge_extrinsic_sp_angle.data.value(out_d) / pointed_v_angle_sum * std.math.tau;
-                    const delta_a = a - a_prev; // this encodes the difference between where we go and where we come from
-                    try dart_queue.push(
-                        pd.app_ctx.allocator,
-                        .{
-                            .dart = out_d,
-                            .distance = d_info.distance + pd.it_ctx.?.intrinsic_edge_length.value(pd.it_ctx.?.intrinsic_surface_mesh.edge(out_d)),
-                            .uv = uv,
-                            // the global angle (i.e. angle in the tangent space of the origin vertex) for this outgoing dart
-                            // is the global angle of the edge we come from + delta_a + PI (modulo 2*PI)
-                            .global_angle = @mod(d_info.global_angle + delta_a + std.math.pi, std.math.tau),
-                        },
-                    );
+
+                    var remaining_interior: usize = nb_v - rim_verts.items.len;
+                    if (remaining_interior > 0) {
+                        for (rim_verts.items) |rv| {
+                            const gv = job.local_to_global_v[rv];
+                            var b_dart_it = it_surf.vertexDartIterator(it_surf.dart(gv));
+                            while (b_dart_it.next()) |d| {
+                                const nv = it_surf.vertex(it_surf.phi1(d));
+                                if (visited_it.contains(nv.index)) continue;
+                                try dist_queue.push(alloc, .{
+                                    .v = nv,
+                                    .distance = it_c.intrinsic_edge_length.value(it_surf.edge(d)),
+                                });
+                            }
+                        }
+
+                        while (dist_queue.pop()) |node| {
+                            const gop = try visited_it.getOrPut(alloc, node.v.index);
+                            if (gop.found_existing) continue;
+
+                            if (patch_g2l.get(node.v.index)) |li| {
+                                d_boundary_f64.items[li] = @floatCast(node.distance);
+                                remaining_interior -= 1;
+                                if (remaining_interior == 0) break;
+                            }
+
+                            var out_it = it_surf.vertexDartIterator(it_surf.dart(node.v));
+                            while (out_it.next()) |out_d| {
+                                const nv = it_surf.vertex(it_surf.phi1(out_d));
+                                if (visited_it.contains(nv.index)) continue;
+                                try dist_queue.push(alloc, .{
+                                    .v = nv,
+                                    .distance = node.distance + it_c.intrinsic_edge_length.value(it_surf.edge(out_d)),
+                                });
+                            }
+                        }
+                    }
+
+                    d_center_slice = d_center_f64.items;
+                    d_boundary_slice = d_boundary_f64.items;
+                }
+
+                // Optimize / ensure injectivity on the extrinsic patch triangulation.
+                const solve_res = try parameterization.parameterizePatch(
+                    scratch_alloc,
+                    &job.patch,
+                    uv_f64.items,
+                    d_center_slice,
+                    d_boundary_slice,
+                    config,
+                );
+                res.status = solve_res.status;
+                res.slim_iterations = solve_res.slim_iterations;
+
+                // Allocate output slices and convert UVs to f32.
+                res.uvs = try alloc.alloc(Vec2f, nb_v);
+                res.boundary_dists = try alloc.alloc(f32, nb_v);
+                for (uv_f64.items, 0..) |uv_d, vi| {
+                    res.uvs[vi] = .{ @floatCast(uv_d[0]), @floatCast(uv_d[1]) };
+                }
+
+                // Compute boundary distances in UV space and normalize to [0, 1], keeping UV origin on origin_v.
+                for (0..nb_v) |vi| {
+                    const p = res.uvs[vi];
+                    var min_dist_sq = std.math.floatMax(f32);
+                    for (job.boundary_segments_local) |seg| {
+                        const a = res.uvs[seg[0]];
+                        const b = res.uvs[seg[1]];
+                        const d2 = if (vec.squaredNorm(vec.sub(b, a)) > 1e-24)
+                            geometry_utils.squaredDistanceSegmentPoint(a, b, p)
+                        else
+                            vec.squaredNorm(vec.sub(p, a));
+                        if (d2 < min_dist_sq) {
+                            min_dist_sq = d2;
+                        }
+                    }
+                    res.boundary_dists[vi] = if (job.boundary_segments_local.len > 0) @sqrt(min_dist_sq) else 0.0;
+                }
+
+                var max_dist: f32 = 0.0;
+                for (res.boundary_dists) |d| {
+                    if (d > max_dist) max_dist = d;
+                }
+                if (max_dist > 0.0) {
+                    for (res.boundary_dists) |*d| {
+                        d.* /= max_dist;
+                    }
                 }
             }
+        };
 
-            // compute the distance of each vertex of the patch to the boundary of the patch, in the UV space of the patch
-            for (patch_vertices.items) |v| {
-                const p = current_patch_uv.value(v);
-                var min_dist_squared = std.math.floatMax(f32);
-                for (patch_boundary_segments.items) |segment| {
-                    const a = current_patch_uv.value(segment[0]);
-                    const b = current_patch_uv.value(segment[1]);
-                    const dist = geometry_utils.squaredDistanceSegmentPoint(a, b, p);
-                    if (dist < min_dist_squared) {
-                        min_dist_squared = dist;
-                    }
-                }
-                current_patch_distance_to_boundary.valuePtr(v).* = std.math.sqrt(min_dist_squared);
+        if (jobs.items.len > 0) {
+            const cpu_count: usize = if (builtin.single_threaded) 1 else @max(1, std.Thread.getCpuCount() catch 1);
+            const nb_workers = @min(jobs.items.len, cpu_count);
+            var next_job: std.atomic.Value(usize) = .init(0);
+            const worker_ctx = WorkerContext{
+                .allocator = allocator,
+                .it_ctx = it_ctx,
+                .it_sm = it_sm,
+                .slim_config = slim_config,
+                .jobs = jobs.items,
+                .results = results,
+                .next_job = &next_job,
+            };
+
+            var wg: std.Io.Group = .init;
+            for (1..nb_workers) |_| {
+                wg.async(pd.app_ctx.io, WorkerContext.run, .{&worker_ctx});
+            }
+            WorkerContext.run(&worker_ctx);
+            try wg.await(pd.app_ctx.io);
+        }
+
+        // Check for any worker errors before writing back results.
+        for (results) |res| {
+            if (res.err) |err| return err;
+        }
+
+        // ----------------------------------------------------------------- //
+        // Stage 3: Sequential write-back, diagnostics & logging             //
+        // ----------------------------------------------------------------- //
+        var warm_start_samples = try ssm.getOrAddCellSet(.vertex, "slim_warm_start_samples");
+        warm_start_samples.clear();
+        var tutte_fallback_samples = try ssm.getOrAddCellSet(.vertex, "tutte_fallback_samples");
+        tutte_fallback_samples.clear();
+        var fixed_boundary_samples = try ssm.getOrAddCellSet(.vertex, "fixed_boundary_fallback_samples");
+        fixed_boundary_samples.clear();
+        var non_disk_samples = try ssm.getOrAddCellSet(.vertex, "non_disk_patch_samples");
+        non_disk_samples.clear();
+
+        var count_warm_start: usize = 0;
+        var count_tutte_free: usize = 0;
+        var count_fixed_boundary: usize = 0;
+        var count_non_disk: usize = 0;
+        var total_slim_iters: usize = 0;
+
+        for (jobs.items, results) |job, res| {
+            total_slim_iters += res.slim_iterations;
+            switch (res.status) {
+                .slim_warm_start => {
+                    count_warm_start += 1;
+                    try warm_start_samples.add(job.ssm_v);
+                },
+                .tutte_free_slim => {
+                    count_tutte_free += 1;
+                    try tutte_fallback_samples.add(job.ssm_v);
+                },
+                .tutte_fixed_boundary_slim => {
+                    count_fixed_boundary += 1;
+                    try fixed_boundary_samples.add(job.ssm_v);
+                },
+                .non_disk_fallback => {
+                    count_non_disk += 1;
+                    try non_disk_samples.add(job.ssm_v);
+                    try problematic_vertices.add(job.origin_v);
+                    zgp_log.warn("Sample {d} (vertex {d}) patch failed disk topology check; keeping log-map UVs", .{ job.sample, job.origin_v.index });
+                },
             }
 
-            // re-center the patch's UV space on its farthest-from-the-boundary vertex instead of on the origin (sample) vertex
-            // and normalize the distance to boundary values accordingly, so that the distance at the origin is 1 and the distance on the boundary is 0
-            {
-                var farthest_v = origin_v;
-                var farthest_dist = current_patch_distance_to_boundary.value(origin_v);
-                for (patch_vertices.items) |v| {
-                    const d = current_patch_distance_to_boundary.value(v);
-                    if (d > farthest_dist) {
-                        farthest_dist = d;
-                        farthest_v = v;
-                    }
-                }
-                const new_origin_uv = current_patch_uv.value(farthest_v);
-                for (patch_vertices.items) |v| {
-                    current_patch_uv.valuePtr(v).* = vec.sub(current_patch_uv.value(v), new_origin_uv);
-                    // commented out version normalizes the distance smoothly to 0 at the boundary and 1 at the farthest vertex, even if the farthest vertex is not the origin vertex
-                    // not useful now that the origin of the patch is re-centered on the farthest vertex
-                    current_patch_distance_to_boundary.valuePtr(v).* /= farthest_dist; // / (current_patch_distance_to_boundary.value(v) + vec.norm(current_patch_uv.value(v)));
-                }
-            }
-
-            // now that the UV coordinates and distance to boundary of the patch vertices are known, write them directly into the triangle_uvs
-            // data of the patch faces, in the order induced by the canonical dart of each triangle
-            for (patch_faces.items) |f| {
-                const tri_dart = pd.triangle_dart.value(f);
-                const v0 = pd.surface_mesh.vertex(tri_dart);
-                const v1 = pd.surface_mesh.vertex(pd.surface_mesh.phi1(tri_dart));
-                const v2 = pd.surface_mesh.vertex(pd.surface_mesh.phi_1(tri_dart));
+            for (job.faces, job.patch.tris) |f, tri| {
                 const tri_uvs = pd.triangle_uvs.valuePtr(f);
                 const slot = for (tri_uvs.samples, 0..) |s, idx| {
-                    if (s == sample) break idx;
-                } else continue; // unreachable; // the sample was registered in this face during the flood fill above, so it must be found
+                    if (s == job.sample) break idx;
+                } else continue;
                 tri_uvs.uvs[slot] = .{
-                    current_patch_uv.value(v0),
-                    current_patch_uv.value(v1),
-                    current_patch_uv.value(v2),
+                    res.uvs[tri[0]],
+                    res.uvs[tri[1]],
+                    res.uvs[tri[2]],
                 };
                 tri_uvs.distance_to_boundary[slot] = .{
-                    current_patch_distance_to_boundary.value(v0),
-                    current_patch_distance_to_boundary.value(v1),
-                    current_patch_distance_to_boundary.value(v2),
+                    res.boundary_dists[tri[0]],
+                    res.boundary_dists[tri[1]],
+                    res.boundary_dists[tri[2]],
                 };
             }
         }
 
-        pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(pd.surface_mesh, .face, problematic_faces);
-        pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(pd.surface_mesh, .vertex, problematic_vertices);
+        pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(sm, .face, problematic_faces);
+        pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(sm, .vertex, problematic_vertices);
+        pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(ssm, .vertex, warm_start_samples);
+        pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(ssm, .vertex, tutte_fallback_samples);
+        pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(ssm, .vertex, fixed_boundary_samples);
+        pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(ssm, .vertex, non_disk_samples);
         pd.app_ctx.view.requestRedraw();
 
         pd.uv_computed = true;
 
         const elapsed: f64 = @floatFromInt(std.Io.Timestamp.untilNow(t, pd.app_ctx.io, .real).nanoseconds);
-        zgp_log.info("Patches parameterized in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
+        const avg_iters: f64 = if (jobs.items.len > 0)
+            @as(f64, @floatFromInt(total_slim_iters)) / @as(f64, @floatFromInt(jobs.items.len))
+        else
+            0.0;
+        zgp_log.info(
+            "Patches parameterized in {d:.3}ms ({d} total: {d} warm-start, {d} tutte+free-SLIM, {d} fixed-bdry-SLIM, {d} non-disk; avg {d:.2} SLIM iters)",
+            .{ elapsed / std.time.ns_per_ms, jobs.items.len, count_warm_start, count_tutte_free, count_fixed_boundary, count_non_disk, avg_iters },
+        );
     }
 
     // this function is called when the underlying SurfaceMesh is destroyed
@@ -886,11 +2181,11 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
 }
 
 /// Part of the Module interface.
-/// If the destroyed SurfaceMesh is used as samples SurfaceMesh for a SurfaceMesh, inform the associated ParameterizationData.
+/// If the destroyed SurfaceMesh is the samples SurfaceMesh for a SurfaceMesh, inform the associated ParameterizationData.
 /// If the destroyed SurfaceMesh is the underlying SurfaceMesh of a ParameterizationData, inform the associated ParameterizationData.
 pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smp: *SurfaceMeshParameterization = @alignCast(@fieldParentPtr("module", m));
-    // first case: the destroyed SurfaceMesh is used as samples SurfaceMesh for a SurfaceMesh
+    // first case: the destroyed SurfaceMesh is the samples SurfaceMesh for a SurfaceMesh
     var it = smp.surface_meshes_data.valueIterator();
     while (it.next()) |pd| {
         if (pd.samples_surface_mesh == surface_mesh) {
@@ -956,6 +2251,8 @@ pub fn rightPanel(m: *Module) void {
         var max_valid_candidates: c_int = 5;
         var use_hard_reject: bool = false;
         var hard_reject_threshold: f32 = 0.8;
+        var slim_boundary_weight_min: f32 = 0.2;
+        var slim_weight_falloff_exponent: f32 = 1.0;
         var selected_vertex_set: ?*SurfaceMesh.VertexSet = null;
     };
 
@@ -1018,7 +2315,7 @@ pub fn rightPanel(m: *Module) void {
         if (disabled) {
             imgui_utils.tooltip(
                 \\ Requires:
-                \\ - a BVH
+                \\ - BVH
                 \\ Following data should be available:
                 \\ - std vertex_position
                 \\ - std face_normal
@@ -1031,6 +2328,7 @@ pub fn rightPanel(m: *Module) void {
         c.ImGui_SeparatorText("Samples connectivity");
         const disabled =
             pd.samples == null or
+            info.std_datas.vertex_position == null or
             info.std_datas.edge_length == null or
             info.std_datas.corner_angle == null;
         if (disabled) {
@@ -1038,8 +2336,7 @@ pub fn rightPanel(m: *Module) void {
         }
         if (c.ImGui_ButtonEx("Connect samples", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
             // if needed, initialize the intrinsic triangulation context and flip edges to make it Delaunay
-            // WARNING: strong hypothesis that the underlying SurfaceMesh is not modified between successive calls
-            // otherwise, the intrinsic triangulation should be re-initialized and the Delaunay flip should be performed again
+            // the IT context is reset when the underlying SurfaceMesh is modified (see surfaceMeshConnectivityUpdated)
             if (pd.it_ctx == null) {
                 pd.it_ctx = intrinsic_triangulation.ITContext.init(
                     smp.app_ctx.allocator,
@@ -1054,7 +2351,7 @@ pub fn rightPanel(m: *Module) void {
                     };
                 }
             }
-            pd.connectSamples(info.std_datas.edge_length.?) catch |err| {
+            pd.connectSamples(info.std_datas.vertex_position.?, info.std_datas.edge_length.?) catch |err| {
                 std.debug.print("Error during samples connectivity computation: {}\n", .{err});
             };
         }
@@ -1063,6 +2360,7 @@ pub fn rightPanel(m: *Module) void {
                 \\ Requires:
                 \\ - generated samples
                 \\ Following data should be available:
+                \\ - std vertex_position
                 \\ - std edge_length
                 \\ - std corner_angle
             );
@@ -1071,14 +2369,31 @@ pub fn rightPanel(m: *Module) void {
     }
     {
         c.ImGui_SeparatorText("Sample patches parameterization");
+        c.ImGui_Text("Boundary weight (w_min)");
+        c.ImGui_PushID("BoundaryWeightMin");
+        _ = c.ImGui_SliderFloatEx("", &UiData.slim_boundary_weight_min, 0.05, 1.0, "%.2f", c.ImGuiSliderFlags_AlwaysClamp);
+        imgui_utils.tooltip("Minimum triangle weight at patch boundary relative to center (1.0 = uniform area weights, 0.1 = 10x center bias)");
+        c.ImGui_PopID();
+        c.ImGui_Text("Falloff exponent (p)");
+        c.ImGui_PushID("WeightFalloffExponent");
+        _ = c.ImGui_SliderFloatEx("", &UiData.slim_weight_falloff_exponent, 0.25, 4.0, "%.2f", c.ImGuiSliderFlags_AlwaysClamp);
+        imgui_utils.tooltip("Center-to-boundary weight falloff profile (< 1: broad protected core, 1: linear, > 1: tight center core)");
+        c.ImGui_PopID();
         const disabled =
             pd.samples == null or
-            pd.samples_surface_mesh == null;
+            pd.samples_surface_mesh == null or
+            info.std_datas.vertex_position == null;
         if (disabled) {
             c.ImGui_BeginDisabled(true);
         }
         if (c.ImGui_ButtonEx("Parameterize sample patches", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
-            pd.parameterizeSamplePatches() catch |err| {
+            pd.parameterizeSamplePatches(
+                info.std_datas.vertex_position.?,
+                .{
+                    .boundary_weight_min = @floatCast(UiData.slim_boundary_weight_min),
+                    .weight_falloff_exponent = @floatCast(UiData.slim_weight_falloff_exponent),
+                },
+            ) catch |err| {
                 std.debug.print("Error during sample patches parameterization: {}\n", .{err});
             };
         }
@@ -1086,6 +2401,8 @@ pub fn rightPanel(m: *Module) void {
             imgui_utils.tooltip(
                 \\ Requires:
                 \\ - generated & connected samples
+                \\ Following data should be available:
+                \\ - std vertex_position
             );
             c.ImGui_EndDisabled();
         }

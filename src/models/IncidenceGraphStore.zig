@@ -34,6 +34,12 @@ pub const IncidenceGraphStdDatas = struct {
 pub const IncidenceGraphStdData = types_utils.UnionFromStruct(IncidenceGraphStdDatas);
 pub const IncidenceGraphStdDataTag = std.meta.Tag(IncidenceGraphStdData);
 
+pub const Primitive = enum {
+    points,
+    lines,
+    triangles,
+};
+
 /// This struct holds information related to a IncidenceGraph, including:
 /// - its standard datas
 /// - the IBOs (for rendering).
@@ -41,17 +47,10 @@ pub const IncidenceGraphStdDataTag = std.meta.Tag(IncidenceGraphStdData);
 const IncidenceGraphInfo = struct {
     std_datas: IncidenceGraphStdDatas = .{},
 
-    points_ibo: IBO,
-    lines_ibo: IBO,
-    triangles_ibo: IBO,
+    points_ibo: IBO.Lazy = .{},
+    lines_ibo: IBO.Lazy = .{},
+    triangles_ibo: IBO.Lazy = .{},
 
-    pub fn init() IncidenceGraphInfo {
-        return .{
-            .points_ibo = .init(),
-            .lines_ibo = .init(),
-            .triangles_ibo = .init(),
-        };
-    }
     pub fn deinit(igi: *IncidenceGraphInfo) void {
         igi.points_ibo.deinit();
         igi.lines_ibo.deinit();
@@ -70,9 +69,9 @@ incidence_graphs_info: std.AutoHashMapUnmanaged(*const IncidenceGraph, Incidence
 selected_model: *ModelSelection = undefined, // set in AppContext wireUp
 
 // each DataGen can be associated with a VBO
-// once a VBO has been requested for a Data (in dataVBO) it is stored in this map
-// and updated upon calls to incidenceGraphDataUpdated
-data_vbo: std.AutoHashMapUnmanaged(*const DataGen, VBO),
+// once a VBO has been requested for a Data (in dataVBO) it is stored in this map,
+// marked dirty upon calls to incidenceGraphDataUpdated, and lazily filled on the next syncDataVBO call
+data_vbo: std.AutoHashMapUnmanaged(*const DataGen, VBO.Lazy),
 // stores the last update time for each DataGen
 // updated upon calls to incidenceGraphDataUpdated
 data_last_update: std.AutoHashMapUnmanaged(*const DataGen, std.Io.Timestamp),
@@ -167,7 +166,7 @@ pub fn registerIncidenceGraph(igs: *IncidenceGraphStore, name: []const u8, ig: *
     errdefer _ = igs.incidence_graphs.swapRemove(owned_name);
 
     // store the IncidenceGraphInfo in the map
-    try igs.incidence_graphs_info.put(igs.allocator, ig, .init());
+    try igs.incidence_graphs_info.put(igs.allocator, ig, .{});
 
     // dispatch call to listeners
     for (igs.listeners.items) |module| {
@@ -217,10 +216,9 @@ pub fn incidenceGraphDataUpdated(
     comptime T: type,
     data: IncidenceGraph.CellData(cell_type, T),
 ) void {
-    // if it exists, update the VBO with the data
-    const maybe_vbo = igs.data_vbo.getPtr(data.gen());
-    if (maybe_vbo) |vbo| {
-        vbo.fillFrom(T, data.data.storage.items);
+    // if a VBO exists for this Data, mark it dirty so it is lazily filled on next render
+    if (igs.data_vbo.getPtr(data.gen())) |lazy_vbo| {
+        lazy_vbo.dirty = true;
     }
 
     // update the last known data update time
@@ -237,15 +235,10 @@ pub fn incidenceGraphDataUpdated(
 pub fn incidenceGraphConnectivityUpdated(igs: *IncidenceGraphStore, ig: *IncidenceGraph) void {
     const info = igs.incidence_graphs_info.getPtr(ig).?;
 
-    info.points_ibo.fillFromIncidenceGraph(ig, .vertex, igs.allocator) catch |err| {
-        zgp_log.err("Failed to fill points IBO for IncidenceGraph: {}", .{err});
-    };
-    info.lines_ibo.fillFromIncidenceGraph(ig, .edge, igs.allocator) catch |err| {
-        zgp_log.err("Failed to fill lines IBO for IncidenceGraph: {}", .{err});
-    };
-    info.triangles_ibo.fillFromIncidenceGraph(ig, .face, igs.allocator) catch |err| {
-        zgp_log.err("Failed to fill triangles IBO for IncidenceGraph: {}", .{err});
-    };
+    // mark the different primitives IBOs dirty so they are lazily filled on next render
+    info.points_ibo.dirty = true;
+    info.lines_ibo.dirty = true;
+    info.triangles_ibo.dirty = true;
 
     // dispatch call to listeners
     for (igs.listeners.items) |module| {
@@ -255,19 +248,57 @@ pub fn incidenceGraphConnectivityUpdated(igs: *IncidenceGraphStore, ig: *Inciden
 
 pub fn dataVBO(
     igs: *IncidenceGraphStore,
-    comptime cell_type: IncidenceGraph.CellType,
-    comptime T: type,
-    data: IncidenceGraph.CellData(cell_type, T),
+    data_gen: *const DataGen,
 ) VBO {
-    const vbo = igs.data_vbo.getOrPut(igs.allocator, data.gen()) catch |err| {
+    const entry = igs.data_vbo.getOrPut(igs.allocator, data_gen) catch |err| {
         zgp_log.err("Failed to get or add VBO in the registry: {}", .{err});
         return VBO.init(); // return a dummy VBO
     };
-    if (!vbo.found_existing) {
-        vbo.value_ptr.* = VBO.init();
-        vbo.value_ptr.*.fillFrom(T, data.data.storage.items); // on VBO creation, fill it with the data
+    if (!entry.found_existing) {
+        entry.value_ptr.* = .init();
     }
-    return vbo.value_ptr.*;
+    return entry.value_ptr.vbo;
+}
+
+pub fn syncDataVBO(
+    igs: *IncidenceGraphStore,
+    comptime cell_type: IncidenceGraph.CellType,
+    comptime T: type,
+    data: IncidenceGraph.CellData(cell_type, T),
+) void {
+    if (igs.data_vbo.getPtr(data.gen())) |lazy_vbo| {
+        lazy_vbo.syncFrom(T, data.data.storage.items);
+    }
+}
+
+pub fn primitiveIBO(
+    igs: *IncidenceGraphStore,
+    ig: *IncidenceGraph,
+    primitive: Primitive,
+) IBO {
+    const info = igs.incidence_graphs_info.getPtr(ig).?;
+    const lazy_ibo = switch (primitive) {
+        .points => &info.points_ibo,
+        .lines => &info.lines_ibo,
+        .triangles => &info.triangles_ibo,
+    };
+    if (lazy_ibo.ibo == null) {
+        lazy_ibo.ibo = .init();
+    }
+    if (lazy_ibo.dirty) {
+        const res = switch (primitive) {
+            .points => lazy_ibo.ibo.?.fillFromIncidenceGraph(ig, .vertex, igs.allocator),
+            .lines => lazy_ibo.ibo.?.fillFromIncidenceGraph(ig, .edge, igs.allocator),
+            .triangles => lazy_ibo.ibo.?.fillFromIncidenceGraph(ig, .face, igs.allocator),
+        };
+        if (res) {
+            lazy_ibo.dirty = false;
+        } else |err| {
+            zgp_log.err("Failed to fill {s} IBO for IncidenceGraph: {}", .{ @tagName(primitive), err });
+            lazy_ibo.ibo.?.fillFromIndexSlice(&.{}, &.{});
+        }
+    }
+    return lazy_ibo.ibo.?;
 }
 
 pub fn dataLastUpdate(igs: *IncidenceGraphStore, data_gen: *const DataGen) ?std.Io.Timestamp {
