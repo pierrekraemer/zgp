@@ -204,9 +204,170 @@ fn bucketIndex(thresholds: []const f32, avoidance: f32) usize {
     return thresholds.len;
 }
 
+fn surfacePointDart(sp: SurfacePoint) SurfaceMesh.Dart {
+    return switch (sp.type) {
+        .vertex => |d| d,
+        .edge => |e| e.dart,
+        .face => |f| f.dart,
+    };
+}
+
+/// Sample every open boundary loop of `sm` into `pc` as vertex-snapped `SurfacePoint`s.
+/// Sharp corners (turning angle > 30 deg) are always pinned, and boundary arcs between corners
+/// are subdivided at spacing <= `1.2 * poisson_radius`. Smooth closed loops receive at least 3 samples.
+pub fn sampleBoundaryLoops(
+    allocator: std.mem.Allocator,
+    sm: *SurfaceMesh,
+    vertex_position: SurfaceMesh.VertexData(Vec3f),
+    pc: *PointCloud,
+    sample_position: *PointCloud.PointData(Vec3f),
+    sample_surface_point: *PointCloud.PointData(SurfacePoint),
+    poisson_radius: f32,
+) !void {
+    if (sm.nb_boundary_darts == 0 or poisson_radius <= 0.0) return;
+
+    const addBoundaryVertex = struct {
+        fn call(
+            alloc: std.mem.Allocator,
+            surf: *const SurfaceMesh,
+            v_pos: SurfaceMesh.VertexData(Vec3f),
+            cloud: *PointCloud,
+            s_pos: *PointCloud.PointData(Vec3f),
+            s_sp: *PointCloud.PointData(SurfacePoint),
+            sampled: *std.AutoHashMapUnmanaged(u32, void),
+            v: SurfaceMesh.Vertex,
+        ) !void {
+            const gop = try sampled.getOrPut(alloc, v.index);
+            if (!gop.found_existing) {
+                const p = try cloud.addPoint();
+                s_sp.valuePtr(p).* = .{
+                    .surface_mesh = surf,
+                    .type = .{ .vertex = surf.dart(v) },
+                };
+                s_pos.valuePtr(p).* = v_pos.value(v);
+            }
+        }
+    }.call;
+
+    const spacing = 1.2 * poisson_radius;
+    const corner_cos_threshold = @cos(std.math.pi / 6.0);
+
+    var visited_bd: SurfaceMesh.DartMarker = try .init(sm);
+    defer visited_bd.deinit();
+
+    var sampled_verts: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer sampled_verts.deinit(allocator);
+
+    var loop_verts: std.ArrayList(SurfaceMesh.Vertex) = .empty;
+    defer loop_verts.deinit(allocator);
+    var loop_lens: std.ArrayList(f32) = .empty;
+    defer loop_lens.deinit(allocator);
+    var corners: std.ArrayList(usize) = .empty;
+    defer corners.deinit(allocator);
+
+    var d_it = sm.dartIterator();
+    while (d_it.next()) |bd| {
+        if (!sm.isBoundaryDart(bd) or visited_bd.isMarked(bd)) continue;
+
+        loop_verts.clearRetainingCapacity();
+        loop_lens.clearRetainingCapacity();
+        corners.clearRetainingCapacity();
+
+        var f_it = sm.faceDartIterator(bd);
+        while (f_it.next()) |cd| {
+            visited_bd.mark(cd);
+            try loop_verts.append(allocator, sm.vertex(cd));
+        }
+
+        const m = loop_verts.items.len;
+        if (m < 3) continue;
+
+        for (0..m) |k| {
+            const p0 = vertex_position.value(loop_verts.items[k]);
+            const p1 = vertex_position.value(loop_verts.items[(k + 1) % m]);
+            try loop_lens.append(allocator, vec.norm(vec.sub(p1, p0)));
+        }
+
+        for (0..m) |k| {
+            const prev_k = (k + m - 1) % m;
+            const next_k = (k + 1) % m;
+            const p_prev = vertex_position.value(loop_verts.items[prev_k]);
+            const p_cur = vertex_position.value(loop_verts.items[k]);
+            const p_next = vertex_position.value(loop_verts.items[next_k]);
+            const e_in = vec.sub(p_cur, p_prev);
+            const e_out = vec.sub(p_next, p_cur);
+            const l_in = vec.norm(e_in);
+            const l_out = vec.norm(e_out);
+            if (l_in > 1e-12 and l_out > 1e-12) {
+                const cos_turn = vec.dot(e_in, e_out) / (l_in * l_out);
+                if (cos_turn < corner_cos_threshold) {
+                    try corners.append(allocator, k);
+                }
+            }
+        }
+
+        if (corners.items.len > 0) {
+            for (corners.items, 0..) |c0, ci| {
+                const c1 = corners.items[(ci + 1) % corners.items.len];
+                const arc_steps = if (c1 > c0) c1 - c0 else m - c0 + c1;
+                var arc_len: f32 = 0.0;
+                for (0..arc_steps) |s| {
+                    arc_len += loop_lens.items[(c0 + s) % m];
+                }
+
+                try addBoundaryVertex(allocator, sm, vertex_position, pc, sample_position, sample_surface_point, &sampled_verts, loop_verts.items[c0]);
+
+                const nb_segs: usize = @max(1, @as(usize, @intFromFloat(@ceil(arc_len / spacing))));
+                if (nb_segs <= 1 or arc_steps <= 1) continue;
+
+                var seg_idx: usize = 1;
+                var cum_s: f32 = 0.0;
+                for (0..arc_steps) |s| {
+                    if (seg_idx >= nb_segs) break;
+                    const step_len = loop_lens.items[(c0 + s) % m];
+                    const next_cum = cum_s + step_len;
+                    const target_s = arc_len * (@as(f32, @floatFromInt(seg_idx)) / @as(f32, @floatFromInt(nb_segs)));
+                    if (next_cum >= target_s) {
+                        const pick_offset = if (@abs(target_s - cum_s) <= @abs(next_cum - target_s)) s else s + 1;
+                        if (pick_offset > 0 and pick_offset < arc_steps) {
+                            const v = loop_verts.items[(c0 + pick_offset) % m];
+                            try addBoundaryVertex(allocator, sm, vertex_position, pc, sample_position, sample_surface_point, &sampled_verts, v);
+                        }
+                        while (seg_idx < nb_segs and next_cum >= arc_len * (@as(f32, @floatFromInt(seg_idx)) / @as(f32, @floatFromInt(nb_segs)))) {
+                            seg_idx += 1;
+                        }
+                    }
+                    cum_s = next_cum;
+                }
+            }
+        } else {
+            var perim: f32 = 0.0;
+            for (loop_lens.items) |l| perim += l;
+            const nb_samples: usize = @max(3, @as(usize, @intFromFloat(@ceil(perim / spacing))));
+            var sample_idx: usize = 0;
+            var cum_s: f32 = 0.0;
+            for (0..m) |k| {
+                if (sample_idx >= nb_samples) break;
+                const next_cum = cum_s + loop_lens.items[k];
+                const target_s = perim * (@as(f32, @floatFromInt(sample_idx)) / @as(f32, @floatFromInt(nb_samples)));
+                if (next_cum >= target_s) {
+                    const pick_k = if (@abs(target_s - cum_s) <= @abs(next_cum - target_s)) k else (k + 1) % m;
+                    try addBoundaryVertex(allocator, sm, vertex_position, pc, sample_position, sample_surface_point, &sampled_verts, loop_verts.items[pick_k]);
+                    while (sample_idx < nb_samples and next_cum >= perim * (@as(f32, @floatFromInt(sample_idx)) / @as(f32, @floatFromInt(nb_samples)))) {
+                        sample_idx += 1;
+                    }
+                }
+                cum_s = next_cum;
+            }
+        }
+    }
+}
+
 /// Bridson-style 3D Poisson-disk sampling on a triangulated SurfaceMesh.
+/// Pre-existing points in `pc` (e.g. from `sampleBoundaryLoops`) are registered in the spatial grid
+/// and active list before expanding into the interior.
 /// Assumes the mesh has a single connected component: only a single initial seed
-/// is placed, so disconnected components will not be sampled unless reachable
+/// is placed when `pc` is empty, so disconnected components will not be sampled unless reachable
 /// within the annulus projection radius.
 pub fn poissonDiskSamplePointsOnSurface(
     allocator: std.mem.Allocator,
@@ -232,8 +393,18 @@ pub fn poissonDiskSamplePointsOnSurface(
     var active_points: std.ArrayList(SurfacePoint) = try .initCapacity(allocator, 1024);
     defer active_points.deinit(allocator);
 
-    // initialize a first point
-    {
+    // Seed grid and active list from any pre-existing points in `pc` (e.g. boundary samples).
+    var existing_it = pc.pointIterator();
+    while (existing_it.next()) |p| {
+        const sp = sample_surface_point.value(p);
+        const pos = sample_position.value(p);
+        const grid_idx = gridCellIndex(pos, center, grid_unit_size);
+        try grid.put(allocator, grid_idx, p);
+        try active_points.append(allocator, sp);
+    }
+
+    // If `pc` was empty, initialize a single seed point on the first face.
+    if (active_points.items.len == 0) {
         var face_it = sm.faceIterator();
         const f = face_it.next().?; // get the first face of the SurfaceMesh
         const sp: SurfacePoint = .{ // and create a SurfacePoint at its center
@@ -255,7 +426,7 @@ pub fn poissonDiskSamplePointsOnSurface(
         // pick a random active point
         const idx = random.intRangeLessThan(u32, 0, @intCast(active_points.items.len));
         const sp = active_points.items[idx];
-        const f_basis_X, const f_basis_Y = faceTangentBasis(sm, vertex_position, face_normal, sp.type.face.dart);
+        const f_basis_X, const f_basis_Y = faceTangentBasis(sm, vertex_position, face_normal, surfacePointDart(sp));
         const pos = sp.readData(Vec3f, .vertex, vertex_position);
         var new_point_added = false;
         // 20 attempts to find a valid candidate point around the current point
@@ -405,8 +576,22 @@ pub fn biasedPoissonDiskSamplePointsOnSurface(
         bucket.* = .empty;
     }
 
-    // Biased initial seeding: pick a single initial seed on the mesh, preferring bucket 0.
-    {
+    // Seed grid and active buckets from any pre-existing points in `pc` (e.g. boundary samples).
+    var has_preseeded = false;
+    var existing_it = pc.pointIterator();
+    while (existing_it.next()) |p| {
+        has_preseeded = true;
+        const sp = sample_surface_point.value(p);
+        const pos = sample_position.value(p);
+        const grid_idx = gridCellIndex(pos, center, grid_unit_size);
+        try grid.put(allocator, grid_idx, p);
+        const a = evaluateSurfacePointAvoidance(sp, config.avoidance, config.transform, min_val, inv_range);
+        const b = if (std.math.isFinite(a)) bucketIndex(thresholds, a) else 0;
+        try buckets[b].append(allocator, sp);
+    }
+
+    // Biased initial seeding: if `pc` was empty, pick a single initial seed on the mesh, preferring bucket 0.
+    if (!has_preseeded) {
         const SeedCandidate = struct {
             sp: SurfacePoint,
             avoidance: f32,
@@ -474,7 +659,7 @@ pub fn biasedPoissonDiskSamplePointsOnSurface(
 
         const idx = random.intRangeLessThan(usize, 0, buckets[active_bucket_idx].items.len);
         const sp = buckets[active_bucket_idx].items[idx];
-        const f_basis_X, const f_basis_Y = faceTangentBasis(sm, vertex_position, face_normal, sp.type.face.dart);
+        const f_basis_X, const f_basis_Y = faceTangentBasis(sm, vertex_position, face_normal, surfacePointDart(sp));
         const pos = sp.readData(Vec3f, .vertex, vertex_position);
 
         var found = false;
@@ -541,5 +726,76 @@ pub fn biasedPoissonDiskSamplePointsOnSurface(
         } else {
             _ = buckets[active_bucket_idx].swapRemove(idx);
         }
+    }
+}
+
+test "sampleBoundaryLoops samples all corners and boundary vertices without duplicates" {
+    const allocator = std.testing.allocator;
+    var sm: SurfaceMesh = undefined;
+    try sm.init(allocator, std.testing.io);
+    defer sm.deinit();
+
+    var pos = try sm.addData(.vertex, Vec3f, "position");
+
+    const v0 = try sm.addCell(.vertex);
+    const v1 = try sm.addCell(.vertex);
+    const v2 = try sm.addCell(.vertex);
+    const v3 = try sm.addCell(.vertex);
+    const v4 = try sm.addCell(.vertex);
+    pos.valuePtr(v0).* = .{ 0.0, 0.0, 0.0 };
+    pos.valuePtr(v1).* = .{ 1.0, -1.0, 0.0 };
+    pos.valuePtr(v2).* = .{ 1.0, 1.0, 0.0 };
+    pos.valuePtr(v3).* = .{ -1.0, 1.0, 0.0 };
+    pos.valuePtr(v4).* = .{ -1.0, -1.0, 0.0 };
+
+    const d0 = try sm.addUnboundedFace(3);
+    sm.setDartCell(d0, v0);
+    sm.setDartCell(sm.phi1(d0), v1);
+    sm.setDartCell(sm.phi_1(d0), v2);
+
+    const d1 = try sm.addUnboundedFace(3);
+    sm.setDartCell(d1, v0);
+    sm.setDartCell(sm.phi1(d1), v2);
+    sm.setDartCell(sm.phi_1(d1), v3);
+
+    const d2 = try sm.addUnboundedFace(3);
+    sm.setDartCell(d2, v0);
+    sm.setDartCell(sm.phi1(d2), v3);
+    sm.setDartCell(sm.phi_1(d2), v4);
+
+    const d3 = try sm.addUnboundedFace(3);
+    sm.setDartCell(d3, v0);
+    sm.setDartCell(sm.phi1(d3), v4);
+    sm.setDartCell(sm.phi_1(d3), v1);
+
+    sm.phi2Sew(sm.phi_1(d0), d1);
+    sm.phi2Sew(sm.phi_1(d1), d2);
+    sm.phi2Sew(sm.phi_1(d2), d3);
+    sm.phi2Sew(sm.phi_1(d3), d0);
+
+    _ = try sm.close();
+    try sm.initCells(.vertex);
+    try sm.initCells(.edge);
+    try sm.initCells(.face);
+    sm.nb_boundary_darts = 4;
+
+    var pc: PointCloud = undefined;
+    try pc.init(allocator, std.testing.io);
+    defer pc.deinit();
+    var pc_pos = try pc.addData(Vec3f, "position");
+    var pc_sp = try pc.addData(SurfacePoint, "surface_point");
+
+    try sampleBoundaryLoops(allocator, &sm, pos, &pc, &pc_pos, &pc_sp, 1.0);
+    try std.testing.expectEqual(@as(u32, 4), pc.nbPoints());
+
+    var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer seen.deinit(allocator);
+    var p_it = pc.pointIterator();
+    while (p_it.next()) |p| {
+        const sp = pc_sp.value(p);
+        const v = sm.vertex(sp.type.vertex);
+        try std.testing.expect(sm.isBoundaryVertex(v));
+        const gop = try seen.getOrPut(allocator, v.index);
+        try std.testing.expect(!gop.found_existing);
     }
 }

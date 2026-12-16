@@ -226,6 +226,27 @@ pub const ITContext = struct {
         );
     }
 
+    /// Convert an intrinsic halfedge's stored signpost angle into a 2D tangent-plane angle in [0, 2*pi).
+    /// - Interior mesh vertices: rescales [0, theta_sum) -> [0, 2*pi) to distribute cone defect uniformly.
+    /// - Boundary mesh vertices: preserves the unscaled intrinsic angle in [0, theta_sum] so borders and
+    ///   corners match the unscaled 3D Euclidean `vertexTangentBasis` (only rescaling if theta_sum > 2*pi).
+    /// - Non-vertex (Steiner) points: already stored in [0, 2*pi).
+    pub fn normalizedHalfedgeAngle(it_ctx: *const ITContext, d: SurfaceMesh.Dart) f64 {
+        const v = it_ctx.intrinsic_surface_mesh.vertex(d);
+        const raw: f64 = @floatCast(it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.value(d));
+        switch (it_ctx.intrinsic_vertex_extrinsic_sp.value(v).type) {
+            .vertex => |v_dart| {
+                const theta_sum: f64 = @floatCast(it_ctx.extrinsic_vertex_angle_sum.value(it_ctx.extrinsic_surface_mesh.vertex(v_dart)));
+                if (theta_sum <= 0.0) return 0.0;
+                if (it_ctx.intrinsic_surface_mesh.isBoundaryVertex(v)) {
+                    return if (theta_sum > std.math.tau) (raw / theta_sum) * std.math.tau else raw;
+                }
+                return (raw / theta_sum) * std.math.tau;
+            },
+            .edge, .face => return raw,
+        }
+    }
+
     fn traceIntrinsicEdgesInIncidenceGraph(
         it_ctx: *ITContext,
         extrinsic_vertex_position: SurfaceMesh.VertexData(Vec3f),
@@ -1076,3 +1097,81 @@ pub const ITContext = struct {
         return central_vertex;
     }
 };
+
+test "ITContext.normalizedHalfedgeAngle preserves unscaled boundary border and corner angles" {
+    const allocator = std.testing.allocator;
+    const length = @import("length.zig");
+
+    var sm: SurfaceMesh = undefined;
+    try sm.init(allocator, std.testing.io);
+    defer sm.deinit();
+
+    var pos = try sm.addData(.vertex, Vec3f, "position");
+    var el = try sm.addData(.edge, f32, "edge_length");
+    var ca = try sm.addData(.corner, f32, "corner_angle");
+
+    // 4-triangle square centered at v0 (interior), with 90-deg corners v1..v4
+    const v0 = try sm.addCell(.vertex);
+    const v1 = try sm.addCell(.vertex);
+    const v2 = try sm.addCell(.vertex);
+    const v3 = try sm.addCell(.vertex);
+    const v4 = try sm.addCell(.vertex);
+    pos.valuePtr(v0).* = .{ 0.0, 0.0, 0.0 };
+    pos.valuePtr(v1).* = .{ 1.0, -1.0, 0.0 };
+    pos.valuePtr(v2).* = .{ 1.0, 1.0, 0.0 };
+    pos.valuePtr(v3).* = .{ -1.0, 1.0, 0.0 };
+    pos.valuePtr(v4).* = .{ -1.0, -1.0, 0.0 };
+
+    const d0 = try sm.addUnboundedFace(3);
+    sm.setDartCell(d0, v0);
+    sm.setDartCell(sm.phi1(d0), v1);
+    sm.setDartCell(sm.phi_1(d0), v2);
+
+    const d1 = try sm.addUnboundedFace(3);
+    sm.setDartCell(d1, v0);
+    sm.setDartCell(sm.phi1(d1), v2);
+    sm.setDartCell(sm.phi_1(d1), v3);
+
+    const d2 = try sm.addUnboundedFace(3);
+    sm.setDartCell(d2, v0);
+    sm.setDartCell(sm.phi1(d2), v3);
+    sm.setDartCell(sm.phi_1(d2), v4);
+
+    const d3 = try sm.addUnboundedFace(3);
+    sm.setDartCell(d3, v0);
+    sm.setDartCell(sm.phi1(d3), v4);
+    sm.setDartCell(sm.phi_1(d3), v1);
+
+    sm.phi2Sew(sm.phi_1(d0), d1);
+    sm.phi2Sew(sm.phi_1(d1), d2);
+    sm.phi2Sew(sm.phi_1(d2), d3);
+    sm.phi2Sew(sm.phi_1(d3), d0);
+
+    _ = try sm.close();
+    try sm.initCells(.vertex);
+    try sm.initCells(.edge);
+    try sm.initCells(.face);
+
+    try length.computeEdgeLengths(&sm, pos, &el);
+    try angle.computeCornerAngles(&sm, pos, &ca);
+
+    var prng = std.Random.DefaultPrng.init(42);
+    var it_ctx = try ITContext.init(allocator, prng.random(), &sm, el, ca);
+    defer it_ctx.deinit();
+
+    // At 90-deg corner v1 (theta_sum = pi/2), representative dart v1->v2 has angle 0,
+    // interior diagonal v1->v0 has unscaled angle pi/4, and boundary dart v1->v4 has angle pi/2.
+    const int_sm = it_ctx.intrinsic_surface_mesh;
+    const corner_d0 = int_sm.dart(v1);
+    const corner_d1 = int_sm.phi2(int_sm.phi_1(corner_d0));
+    const corner_d2 = int_sm.phi2(int_sm.phi_1(corner_d1));
+    try std.testing.expectApproxEqAbs(it_ctx.normalizedHalfedgeAngle(corner_d0), 0.0, 1e-6);
+    try std.testing.expectApproxEqAbs(it_ctx.normalizedHalfedgeAngle(corner_d1), std.math.pi * 0.25, 1e-5);
+    try std.testing.expectApproxEqAbs(it_ctx.normalizedHalfedgeAngle(corner_d2), std.math.pi * 0.5, 1e-5);
+
+    // At interior vertex v0 (theta_sum = 2*pi), consecutive darts step by pi/2
+    const int_d0 = int_sm.dart(v0);
+    const int_d1 = int_sm.phi2(int_sm.phi_1(int_d0));
+    try std.testing.expectApproxEqAbs(it_ctx.normalizedHalfedgeAngle(int_d0), 0.0, 1e-6);
+    try std.testing.expectApproxEqAbs(it_ctx.normalizedHalfedgeAngle(int_d1), std.math.pi * 0.5, 1e-5);
+}

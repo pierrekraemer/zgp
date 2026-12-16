@@ -1,10 +1,10 @@
 # Overlapping Patch Parameterization
 
-- **Source:** [`src/modules/SurfaceMeshParameterization.zig`](../../../src/modules/SurfaceMeshParameterization.zig)
+- **Source:** [`src/modules/SurfaceMeshParameterization.zig`](../../../src/modules/SurfaceMeshParameterization.zig), [`src/models/surface/parameterization.zig`](../../../src/models/surface/parameterization.zig)
 - **Model:** [`SurfaceMesh`](../surface-mesh.md) → outputs companion samples [`PointCloud`](../point-cloud.md) (`<name>_param_samples`), dual samples [`SurfaceMesh`](../surface-mesh.md) (`<name>_param_ssm`), and per-face `TriangleUVs`
-- **Dependencies:** [`sampling.zig`](sampling.md), [`intrinsic_triangulation.zig`](intrinsic-triangulation.md), [`distance.zig`](distance.md), [`SurfacePoint.zig`](surface-point.md)
+- **Dependencies:** [`sampling.zig`](sampling.md), [`intrinsic_triangulation.zig`](intrinsic-triangulation.md), [`distance.zig`](distance.md), [`parameterization.zig`](../../../src/models/surface/parameterization.zig), [`SurfacePoint.zig`](surface-point.md)
 
-> **Architectural note:** Unlike most `zgp` modules that delegate algorithms to standalone files under `src/models/surface/`, the parameterization pipeline currently resides directly inside `ParameterizationData` in [`SurfaceMeshParameterization.zig`](../../../src/modules/SurfaceMeshParameterization.zig).
+> **Architectural note:** Stages 1–2 (`generateSamples`, `connectSamples`) and the patch extraction/orchestration live in `ParameterizationData` in [`SurfaceMeshParameterization.zig`](../../../src/modules/SurfaceMeshParameterization.zig), while the per-patch local parameterization solver (`PatchMesh`, bijectivity checks, Tutte initialization, and Symmetric Dirichlet SLIM) lives in [`parameterization.zig`](../../../src/models/surface/parameterization.zig).
 
 ---
 
@@ -25,35 +25,37 @@ flowchart TD
     Repair --> Voro
     Check -->|"Valid"| Dual["Dual samples_surface_mesh + midpoint edge paths"]
     Dual --> S3["Stage 3: parameterizeSamplePatches"]
-    S3 -->|"1-ring flood fill on M + tangent lifting on M_IT"| UVs["FaceData: triangle_uvs + triangle_dart"]
+    S3 -->|"Extrinsic PatchMesh + IT log-map warm start / Tutte + SLIM"| UVs["FaceData: triangle_uvs + triangle_dart"]
 ```
 
 ---
 
 ## Stage 1 — Samples Generation (`generateSamples`)
 
-[`ParameterizationData.generateSamples`](../../../src/modules/SurfaceMeshParameterization.zig#L113-L216) creates or clears the companion `PointCloud` (`<name>_param_samples`) and generates sample points on $M$:
+[`ParameterizationData.generateSamples`](../../../src/modules/SurfaceMeshParameterization.zig#L114-L231) creates or clears the companion `PointCloud` (`<name>_param_samples`) and generates sample points on $M$:
 
-1. **Poisson-disk surface sampling**:
-   - **Standard mode** (`sampling.poissonDiskSamplePointsOnSurface`): Bridson-style 3D annulus sampling with minimum radius `poisson_radius`, accelerated by the mesh `TrianglesBVH` (`sm_bvh`) and `face_normal`.
-   - **Curvature-biased mode** (`sampling.biasedPoissonDiskSamplePointsOnSurface`): uses `|K_gaussian|` (`AvoidanceTransform.abs`) weighted by `vertex_area` across `num_buckets` quantile buckets, `max_valid_candidates`, and optional `hard_reject_threshold` to avoid high-curvature regions when placing samples.
-2. **Vertex snapping & deduplication**:
+1. **Boundary-first sampling on open meshes (`sampling.sampleBoundaryLoops`)**:
+   - When `pd.surface_mesh.nb_boundary_darts > 0`, every open boundary loop of $\partial M$ is sampled first so boundary dual vertices sit directly on $\partial M$: sharp corners (turning angle $> 30^\circ$) are pinned, arcs between corners are subdivided at spacing $\le 1.2 \cdot \text{poisson\_radius}$, and smooth corner-free loops receive at least 3 samples.
+2. **Poisson-disk surface sampling**:
+   - **Standard mode** (`sampling.poissonDiskSamplePointsOnSurface`): pre-seeds the 3D spatial grid and active list with any boundary samples in `pd.samples`, then runs Bridson-style 3D annulus sampling with minimum radius `poisson_radius`, accelerated by `TrianglesBVH` (`sm_bvh`) and `face_normal`.
+   - **Curvature-biased mode** (`sampling.biasedPoissonDiskSamplePointsOnSurface`): pre-seeds the spatial grid and avoidance buckets with any boundary samples, then uses `|K_gaussian|` (`AvoidanceTransform.abs`) weighted by `vertex_area` across `num_buckets` quantile buckets, `max_valid_candidates`, and optional `hard_reject_threshold` to avoid high-curvature regions.
+3. **Vertex snapping & deduplication**:
    - Every generated `SurfacePoint` is snapped to a mesh vertex of $M$:
      - `.vertex`: kept as-is.
      - `.edge`: snapped to `vertex(d)` if $t < 0.5$, else `vertex(phi1(d))`.
      - `.face`: snapped to the triangle vertex with largest barycentric coordinate (`bcoords[0..2]`).
    - A `vertices_with_sample` hash set removes any duplicate sample snapping to an already-occupied vertex, guaranteeing a **1-to-1 injection** from `pd.samples` to distinct vertices of $M$.
-3. **Inspection attributes**: assigns random RGB colors (`sample_color` in $[0.3, 1.0]^3$) and notifies `PointCloudStore`.
+4. **Inspection attributes**: assigns random RGB colors (`sample_color` in $[0.3, 1.0]^3$) and notifies `PointCloudStore`.
 
 ---
 
 ## Stage 2 — Samples Triangulation (`connectSamples`)
 
-[`ParameterizationData.connectSamples`](../../../src/modules/SurfaceMeshParameterization.zig#L218-L1423) builds `samples_surface_mesh` ($D$, stored as `<name>_param_ssm`) as the dual of a discrete geodesic Voronoi diagram of the snapped samples, augmented with automatic topological repair and midpoint-routed dual edge paths on $M$.
+[`ParameterizationData.connectSamples`](../../../src/modules/SurfaceMeshParameterization.zig#L233-L1472) builds `samples_surface_mesh` ($D$, stored as `<name>_param_ssm`) as the dual of a discrete geodesic Voronoi diagram of the snapped samples, augmented with automatic topological repair and midpoint-routed dual edge paths on $M$.
 
 ### 2.1 Intrinsic Delaunay Triangulation (`ITContext` + `flipToDelaunay`)
 
-When `Connect samples` is pressed in [`rightPanel`](../../../src/modules/SurfaceMeshParameterization.zig#L1972-L2013), if `pd.it_ctx == null`, the module constructs [`ITContext`](intrinsic-triangulation.md) from $M$ and runs `it_ctx.flipToDelaunay()`, converting $M$ into an **intrinsic Delaunay triangulation** $M_{IT}$ via edge flips (cached until `surfaceMeshConnectivityUpdated` invalidates `pd.it_ctx`).
+When `Connect samples` is pressed in [`rightPanel`](../../../src/modules/SurfaceMeshParameterization.zig#L2316-L2356), if `pd.it_ctx == null`, the module constructs [`ITContext`](intrinsic-triangulation.md) from $M$ and runs `it_ctx.flipToDelaunay()`, converting $M$ into an **intrinsic Delaunay triangulation** $M_{IT}$ via edge flips (cached until `surfaceMeshConnectivityUpdated` invalidates `pd.it_ctx`).
 
 **Why use $M_{IT}$ instead of the extrinsic mesh $M$?**
 - **No Steiner vertices / identical vertex set**: `flipToDelaunay()` only flips existing edges; it never inserts or removes vertices. Every vertex index in $M_{IT}$ coincides with $M$ ($V(M_{IT}) = V(M)$), and $M_{IT} \cong M$ topologically.
@@ -93,6 +95,7 @@ The validation phase enforces:
 5. **Single adjacency (`adjacent_pairs`)**: no unordered pair $\{r_0, r_1\}$ appears on more than one Voronoi edge (forbids multi-edges in $D$).
 6. **Valid open-mesh boundary & non-degenerate degree**:
    - `nb_boundary_arcs <= 1` (prevents a region touching $\partial M$ in multiple arcs and creating a non-manifold pinch vertex in $D$).
+   - `nb_boundary_arcs == 0` whenever the sample is not a boundary vertex (`!it_sm.isBoundaryVertex(sample_v)`): if an interior sample's Voronoi cell reaches $\partial M$, its `farthest_boundary_vertex` is queued for repair so every boundary region is centered on $\partial M$.
    - `nb_voronoi_vertices >= 1` (prevents isolated vertices in $D$).
    - `nb_voronoi_edges >= 3` for interior regions (`nb_boundary_arcs == 0`), rejecting degenerate 2-face pillows (3 samples on a sphere).
 
@@ -130,7 +133,10 @@ Once Steps A–C succeed:
 
 ### 2.6 Dual Edge Paths via Region Boundaries (Step E)
 
-For each edge `ssm_edge` of $D$ (oriented along `ssm.dart(ssm_edge)` from `start_v` in region $r_{\text{start}}$ to `end_v` in region $r_{\text{end}}$), its path on the **extrinsic** mesh $M$ (`pd.ssm_edge_path`) is routed through the Voronoi edge's `middle_vertex` $m$:
+For each edge `ssm_edge` of $D$ (oriented along `ssm.dart(ssm_edge)` from `start_v` in region $r_{\text{start}}$ to `end_v` in region $r_{\text{end}}$):
+
+- **Boundary edges of $D$ (`ve.end_dart == null`)**: because Step C enforces that both `start_v` and `end_v` lie on $\partial M$, the path is traced directly along $\partial M$ with the interior on the left via `SurfaceMesh`'s CW-most interior dart invariant (`cur_d = sm.dart(cur_v)`, `cur_v = sm.vertex(sm.phi1(cur_d))`). This guarantees $D$'s boundary coincides identically with $\partial M$, eliminating any uncovered outer collar.
+- **Interior edges of $D$**: routed through the Voronoi edge's `middle_vertex` $m$:
 
 1. **`middle_vertex` selection** (from Step B): picks the bichromatic edge along the Voronoi strip whose cumulative midsegment length is closest to $\frac{1}{2}\sum \frac{1}{2}\ell_{\text{mono}}$, preferring an endpoint strictly interior to the strip (not on a 3-label face and not a sample vertex), breaking ties by smaller `closest_source_distance`. Routing through $m$ forces the path across the Voronoi interface instead of collapsing onto adjacent dual edges in degenerate collinear/narrow configurations.
 2. **3-tier soft region penalty** (`ShortestEdgePathContext.shortestEdgePathBetweenVerticesWeighted` with `RegionBiasWeight`):
@@ -142,41 +148,56 @@ For each edge `ssm_edge` of $D$ (oriented along `ssm.dart(ssm_edge)` from `start
 
 ## Stage 3 — 1-Ring Patch Parameterization (`parameterizeSamplePatches`)
 
-[`ParameterizationData.parameterizeSamplePatches`](../../../src/modules/SurfaceMeshParameterization.zig#L1425-L1732) assigns 3 local UV coordinates and boundary distances to every triangle of $M$ (`triangle_uvs: FaceData(TriangleUVs)`), indexed consistently via a canonical dart `triangle_dart` per face.
+[`ParameterizationData.parameterizeSamplePatches`](../../../src/modules/SurfaceMeshParameterization.zig#L1474-L2107) and [`parameterization.zig`](../../../src/models/surface/parameterization.zig) assign 3 globally bijective, near-isometric local UV coordinates and boundary distances to every triangle of $M$ (`triangle_uvs: FaceData(TriangleUVs)`), indexed consistently via a canonical dart `triangle_dart` per face. Execution is split into sequential patch extraction, **parallel per-patch solving (`std.Io.Group`)**, and sequential write-back.
 
-### 3.1 Overlapping 1-Ring Patch Extraction
+### 3.1 Overlapping 1-Ring Patch Extraction & Disk Validation
 
 For each sample vertex `ssm_v` in `samples_surface_mesh` (mapping to `origin_v` on $M$):
-1. **Boundary edges**: iterates `ssm.vertexDartIterator(ssm.dart(ssm_v))` and collects the extrinsic edges of `ssm_edge_path` for every opposite edge `phi1(d)` in `ssm_v`'s 1-ring triangles into `patch_boundary_edge_indices` and `patch_boundary_segments`.
-2. **Face flood fill on $M$**: starts from all faces incident to `origin_v` and flood-fills across $M$ without crossing edges in `patch_boundary_edge_indices`.
-   - Collects all patch faces (`patch_faces`) and patch vertices (`patch_vertex_indices_set`, later removing `origin_v`).
-   - Calls `tri_uvs.registerSample(sample)` on each visited face (a face belonging to $> 3$ patches or visited twice in the same patch is flagged in `"problematic_faces"` / `"problematic_vertices"`).
+1. **Interior rim boundary edges**: iterates `ssm.vertexDartIterator(ssm.dart(ssm_v))` (skipping `ssm.isBoundaryDart(d)`) and collects the extrinsic edges of `ssm_edge_path` for every opposite edge `phi1(d)` in `ssm_v`'s 1-ring triangles into `patch_boundary_edge_indices` and `patch_boundary_segments_global`. For boundary samples on open meshes, the two radial boundary edges of `ssm` already lie directly along $\partial M$, so only the interior opposite rim needs to be stored in `patch_boundary_segments_global` (keeping blending weights nonzero along $\partial M$ and peaking at `origin_v`).
+2. **Face flood fill on $M$**: starts from all interior faces incident to `origin_v` (`!sm.isBoundaryDart(d)`) and flood-fills across $M$ without crossing edges in `patch_boundary_edge_indices` or open-mesh boundary darts (`sm.isBoundaryDart(sm.phi2(d))`).
+   - Collects `patch_faces` and registers `sample` in `triangle_uvs` (`registerSample`), flagging faces belonging to $> 3$ patches or visited twice in `"problematic_faces"` / `"problematic_vertices"`.
+3. **Extrinsic `PatchMesh` & disk topology check** (`PatchMesh.initFromExtrinsicFaces`):
+   - Compacts patch vertices into local indices `0..nb_vertices - 1`, records `origin_local` and `ref_neighbor_local` (`sm.vertex(sm.phi1(sm.dart(origin_v)))`), and precomputes each extrinsic triangle's 2D orthonormal rest frame (`TriRestFrame`) and area in `f64`.
+   - Extracts directed boundary halfedges and verifies disk topology (`is_disk`): manifold halfedges, Euler characteristic $\chi = |V_p| - |E_p| + |F_p| = 1$, no boundary pinch vertices ($\text{in\_deg} = \text{out\_deg} = 1$), and a single CCW `boundary_loop`.
 
-### 3.2 Local 2D Tangent-Frame Lifting on $M_{IT}$
+### 3.2 Local 2D Tangent-Frame Lifting & Intrinsic Distances on $M_{IT}$
 
-Starting from `origin_v` at $\text{uv}(origin\_v) = (0, 0)$, a Dijkstra shortest-path tree (`DartQueue` ordered by cumulative `intrinsic_edge_length`) expands across $M_{IT}$:
+In parallel across workers (`WorkerContext`), each job uses a per-worker `visited_it` hash set (avoiding $O(N \cdot |V(M)|)$ full-mesh clears) to compute the logarithmic map warm start and, when center-biased weighting is enabled (`boundary_weight_min < 1.0`), intrinsic center/boundary geodesic distances on $M_{IT}$:
 
-1. **Cone-angle normalization**: at any vertex $v$ with extrinsic cone angle sum $\Theta(v) = \sum_{c \ni v} \alpha_c$ (`extrinsic_vertex_angle_sum`), signpost angles $\alpha(d)$ stored in `intrinsic_halfedge_extrinsic_sp_angle` are scaled to $[0, 2\pi)$:
-   $$\theta_{\text{scaled}}(d) = \frac{\alpha(d)}{\Theta(v)} \cdot 2\pi$$
-   For `origin_v`, $\theta_{\text{scaled}}(d) = 0$ aligns the patch $+X$ axis with `sm.dart(origin_v)`.
-2. **2D coordinate lifting**: when dart `d_info` reaches a new vertex `pointed_v` from $v$ along intrinsic edge length $\ell$ at global patch angle $\phi$:
+1. **Unified tangent-plane angle conversion (`it_ctx.normalizedHalfedgeAngle`)**:
+   - Interior vertices rescale signpost angles $[0, \Theta(v)) \to [0, 2\pi)$ to distribute cone defect uniformly.
+   - Boundary vertices preserve unscaled intrinsic angles in $[0, \Theta(v)]$ (rescaling only if $\Theta(v) > 2\pi$), so borders and sharp corners match the unscaled 3D Euclidean frame aligned with `sm.dart(origin_v)`.
+2. **2D coordinate lifting & center distance $d_s(v)$**: when dart `d_info` reaches a new vertex `pointed_v` from $v$ along intrinsic edge length $\ell$ at global patch angle $\phi$:
    $$\text{uv}(\text{pointed\_v}) = \text{uv}(v) + \ell \begin{pmatrix} \cos\phi \\ \sin\phi \end{pmatrix}$$
-   If `pointed_v` belongs to `patch_vertex_indices_set`, its UV is stored in `current_patch_uv` and it is removed from the set; expansion terminates as soon as `patch_vertex_indices_set` becomes empty.
+   For each vertex in the patch, `d_info.distance` is recorded into `d_center_f64` ($d_s(v)$). Expansion stops as soon as all `nb_vertices` patch vertices are reached.
 3. **Discrete parallel transport across intrinsic edges**: when expanding from `pointed_v` along outgoing dart `out_d` with incoming opposite dart `phi2(d_info.dart)`:
-   $$\Delta a = \theta_{\text{scaled}}(\text{out\_d}) - \theta_{\text{scaled}}(\phi_2(\text{d\_info.dart})), \qquad \phi_{\text{out}} = (\phi + \Delta a + \pi) \bmod 2\pi$$
+   $$\Delta a = \theta(\text{out\_d}) - \theta(\phi_2(\text{d\_info.dart})), \qquad \phi_{\text{out}} = (\phi + \Delta a + \pi) \bmod 2\pi$$
+4. **Interior-rim multi-source Dijkstra $d_{\partial}(v)$**: when `patch.is_disk`, `boundary_weight_min < 1.0`, and `boundary_segments_local` is non-empty, a second lightweight Dijkstra pass on $M_{IT}$ seeds all unique vertices on the interior rim (`boundary_segments_local`) at distance $0$ and expands until all remaining patch vertices are reached, recording `d_boundary_f64` ($d_{\partial}(v)$). Expanding unrestricted on $M_{IT}$ ensures intrinsic edge flips never disconnect patch vertices while keeping $d_s$ and $d_{\partial}$ in the same isotropic metric and giving boundary samples $d_{\partial}(\text{origin\_v}) > 0$.
 
-### 3.3 Why Lift on the Intrinsic Delaunay Triangulation?
+### 3.3 Bijectivity Check, Tutte Fallback & Center-Biased Symmetric Dirichlet SLIM (`parameterizePatch`)
 
-- **Closer to true logarithmic map / lower UV distortion**: Extrinsic mesh edges can zig-zag heavily across skewed triangles, causing Dijkstra paths to overestimate geodesic distances and bend artificially. Paths on $M_{IT}$ follow straighter trajectories, keeping radial lengths and angular placement in 2D closer to the exponential/logarithmic map.
-- **Fewer hops, less parallel-transport drift**: On meshes with discrete Gaussian curvature, every intermediate vertex along a path applies cone-angle scaling $\frac{2\pi}{\Theta(v)}$. Intrinsic Delaunay edges shortcut across flat/anisotropic regions in fewer hops, reducing accumulated angular drift across the 1-ring patch.
-- **Ready-made signpost frame**: `ITContext` maintains `intrinsic_edge_length`, `intrinsic_halfedge_extrinsic_sp_angle`, and `extrinsic_vertex_angle_sum` incrementally during Delaunay flips while keeping vertex indices identical to $M$, so 2D lifting works directly on $M$'s patch vertices with zero coordinate re-indexing.
+Even on $M_{IT}$, steep bumps and negative Gaussian curvature can cause log-map foldovers or boundary self-intersections on the extrinsic triangles. [`parameterization.parameterizePatch`](../../../src/models/surface/parameterization.zig) guarantees injectivity and optimizes distortion in `f64` on the **extrinsic** `PatchMesh`:
 
-### 3.4 Boundary Distance, Re-Centering & Interactive Inspection
+1. **Non-disk guard**: if `!patch.is_disk`, returns `.non_disk_fallback` immediately (preserving log-map UVs and flagging the sample in `"non_disk_patch_samples"` and `"problematic_vertices"`).
+2. **Center-biased triangle weights (`computeTriangleWeights`)**: when `boundary_weight_min < 1.0` (`w_min`, UI `"Boundary weight (w_min)"`, default `0.2`) and $d_s$ is provided, each vertex receives a normalized centrality score
+   $$t(v) = \frac{d_{\partial}(v)}{d_{\partial}(v) + d_s(v)} \in [0, 1]$$
+   (falling back to radial decay $1 - d_s(v) / d_{s,\max}$ when `origin_local` lies on `boundary_loop`, i.e. $d_{\partial}(origin) = 0$). Each triangle $t$ with averaged score $t_f = \frac{1}{3}(t(v_0) + t(v_1) + t(v_2))$ is weighted by
+   $$w_t = A_t \left( w_{\min} + (1 - w_{\min})\, t_f^p \right)$$
+   where $p$ is `weight_falloff_exponent` (UI `"Falloff exponent (p)"`, default `1.0`). Setting `w_min = 1.0` disables the bias ($w_t = A_t$).
+3. **Global bijectivity check (`isMapGloballyBijective`)**: validates that every extrinsic triangle has positive 2D signed area ($\det > 10^{-8} \cdot 2 A_t$) and that `boundary_loop` is a simple CCW polygon (no segment-segment self-intersections, turning angle $+2\pi$).
+   - If valid → keep the $M_{IT}$ log-map as the **SLIM warm start** (`.slim_warm_start`).
+   - If invalid → replace with **Symmetric Positive-Weight Tutte** (`computeTutteInitialization`): maps `boundary_loop` onto a 3D-area-matched circle ($R = \sqrt{\text{Area}_{3D}/\pi}$) spaced by 3D boundary edge lengths and solves $L_{II} u_I = -L_{IB} u_B$ with inverse-edge-length weights $w_{ij} = 1/\ell_{ij}$ (uniform fallback on underflow) via `eigen.FactorizedSparseMatrix`.
+4. **Free-boundary Symmetric Dirichlet SLIM (`solveSLIM`)**: pinning only `origin_local`, minimizes the weighted Symmetric Dirichlet energy
+   $$E_{\text{SD}}(u) = \sum_{t \in F(P_s)} w_t \left( \|J_t\|_F^2 + \|J_t^{-1}\|_F^2 \right)$$
+   for up to `max_iterations = 20` iterations (`rel_energy_tol = 1e-4`, `isometric_tol = 1e-4`, relative to `ideal_energy = 4 * sum w_t`). Each iteration computes a closed-form $2\times 2$ signed SVD (`signedSVD2x2`) for closest rotation $R_t$ and right-multiplied SLIM weights $W_t^2 = V \operatorname{diag}(w_1^2, w_2^2) V^T$ ($w_i^2 = 1 + \sigma_i^{-1} + \sigma_i^{-2} + \sigma_i^{-3}$), solves a decoupled $(|V_p|-1) \times (|V_p|-1)$ SPD system for both UV coordinates at once, and takes an exact quadratic flip-preventing line search ($\det(J_t(u + \alpha \Delta u)) > 0$). Using $w_t$ consistently in both energy evaluation and matrix assembly ensures every SLIM step is a descent direction while concentrating low distortion near `origin_v` and keeping all 3 overlapping charts consistent.
+5. **Fixed-boundary fallback & canonical alignment**: if the free boundary self-intersects after SLIM (`!isBoundarySimple`), re-initializes from the Tutte circle and runs `solveSLIM` with the boundary pinned (`.tutte_fixed_boundary_slim`). Finally, `alignCanonicalFrame` translates `origin_local` to $(0, 0)$ and rotates around it so `ref_neighbor_local` points along $+X$.
 
-1. **Boundary distance in UV space**: for each vertex $v \in \text{patch\_vertices}$, computes its Euclidean distance in 2D UV space to all `patch_boundary_segments` via `geometry_utils.squaredDistanceSegmentPoint`.
-2. **Re-centering & normalization**: finds the patch vertex `farthest_v` with maximum boundary distance $d_{\max}$, shifts all patch UVs by $-\text{uv}(\text{farthest\_v})$ so the patch origin lies at the interior-most vertex, and normalizes `distance_to_boundary` by $1 / d_{\max}$ (so $1$ at the center and $0$ on the patch boundary).
-3. **Write-back**: stores each face's 3 corner UVs and boundary distances into the matching slot of `triangle_uvs` in `triangle_dart` order (`v0`, `v1`, `v2`).
-4. **Display UVs UI**: in [`rightPanel`](../../../src/modules/SurfaceMeshParameterization.zig#L2036-L2097), selecting a `VertexSet` on `samples_surface_mesh` copies the corresponding patch's `uvs` and `distance_to_boundary` into `pd.surface_mesh` vertex attributes `"vertex_uv"` (`Vec2f`) and `"vertex_boundary_dist"` (`f32`) for rendering.
+### 3.4 Boundary Distance Normalization & Interactive Inspection
+
+1. **Boundary distance in UV space**: each worker casts solved UVs to `Vec2f` (keeping the UV origin $(0, 0)$ at `origin_v` with `sm.dart(origin_v)` aligned along $+X$) and computes each vertex's Euclidean distance in 2D UV space to `boundary_segments_local` via `geometry_utils.squaredDistanceSegmentPoint` (with a zero-length segment guard).
+2. **Normalization**: finds the maximum boundary distance $d_{\max}$ across the patch vertices and normalizes `distance_to_boundary` by $1 / d_{\max}$ when $d_{\max} > 0$.
+3. **Write-back & diagnostics**: writes each face's 3 corner UVs and boundary distances into `triangle_uvs` in `triangle_dart` order, populates diagnostic `VertexSet`s on `samples_surface_mesh` (`"slim_warm_start_samples"`, `"tutte_fallback_samples"`, `"fixed_boundary_fallback_samples"`, `"non_disk_patch_samples"`), and logs per-status counts and average SLIM iterations.
+4. **Display UVs UI**: in [`rightPanel`](../../../src/modules/SurfaceMeshParameterization.zig#L2411-L2472), selecting a `VertexSet` on `samples_surface_mesh` copies the corresponding patch's `uvs` and `distance_to_boundary` into `pd.surface_mesh` vertex attributes `"vertex_uv"` (`Vec2f`) and `"vertex_boundary_dist"` (`f32`) for rendering.
 
 ---
 
@@ -195,6 +216,7 @@ Starting from `origin_v` at $\text{uv}(origin\_v) = (0, 0)$, a Dijkstra shortest
 | `pd.surface_mesh` | `VertexData` | `closest_source_color` | `Vec3f` | `connectSamples` |
 | `pd.surface_mesh` | `VertexSet` | `voronoi_vertices`, `voronoi_boundaries`, `voronoi_invalid_regions`, `voronoi_added_samples` | `VertexSet` | `connectSamples` |
 | `pd.surface_mesh` | `EdgeSet` | `shortest_paths` | `EdgeSet` | `connectSamples` |
+| `samples_surface_mesh` | `VertexSet` | `slim_warm_start_samples`, `tutte_fallback_samples`, `fixed_boundary_fallback_samples`, `non_disk_patch_samples` | `VertexSet` | `parameterizeSamplePatches` |
 | `pd.surface_mesh` | `FaceData` | `triangle_dart` | `Dart` | `parameterizeSamplePatches` |
 | `pd.surface_mesh` | `FaceData` | `triangle_uvs` | `TriangleUVs` | `parameterizeSamplePatches` |
 | `pd.surface_mesh` | `FaceSet` / `VertexSet` | `problematic_faces`, `problematic_vertices` | `CellSet` | `parameterizeSamplePatches` |
@@ -206,4 +228,4 @@ Starting from `origin_v` at $\text{uv}(origin\_v) = (0, 0)$, a Dijkstra shortest
 
 - Requires a **triangulated** input `SurfaceMesh` with `std` `vertex_position`, `face_normal`, `edge_length`, `corner_angle`, and initialized `TrianglesBVH`.
 - `pd.it_ctx` is lazily built once on `Connect samples` and automatically destroyed on `surfaceMeshConnectivityUpdated`.
-- While `connectSamples` supports open-mesh boundaries (counting `nb_boundary_arcs`, closing `samples_surface_mesh`, and checking `nb_boundary_arcs <= 1`), the face flood fill in `parameterizeSamplePatches` currently accesses `face(phi2(d))` without an `isBoundaryDart` guard and assumes a closed mesh.
+- On open meshes, boundary loops are sampled first and `connectSamples` enforces that every Voronoi region touching $\partial M$ is centered on a boundary vertex and routes dual boundary edges directly along $\partial M$. Consequently, every triangle of $M$ belongs to 3 valid patches with zero uncovered outer collar (provided the mesh is dense enough relative to `poisson_radius` for boundary regions to satisfy the disk and single-adjacency checks within `max_added_samples`).

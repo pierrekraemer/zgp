@@ -47,21 +47,6 @@ inline fn wrapMinusPiToPi(rad: f64) f64 {
     return @mod(rad + std.math.pi, std.math.tau) - std.math.pi;
 }
 
-/// Convert an intrinsic halfedge's stored angle into normalized radians:
-/// [0, 2*pi) for interior vertices and [0, pi] for boundary vertices.
-fn normalizedHalfedgeAngleRad(
-    it_ctx: *const intrinsic_triangulation.ITContext,
-    d: SurfaceMesh.Dart,
-) f64 {
-    const int_sm = it_ctx.intrinsic_surface_mesh;
-    const v = int_sm.vertex(d);
-    const theta_sum: f64 = @floatCast(it_ctx.extrinsic_vertex_angle_sum.value(v));
-    if (theta_sum <= 0.0) return 0.0;
-    const raw: f64 = @floatCast(it_ctx.intrinsic_halfedge_extrinsic_sp_angle.data.value(d));
-    const target_span: f64 = if (int_sm.isBoundaryVertex(v)) std.math.pi else std.math.tau;
-    return (raw / theta_sum) * target_span;
-}
-
 fn appendBlockTriplets(
     allocator: std.mem.Allocator,
     triplets: *std.ArrayList(SparseMatrix.Triplet),
@@ -187,8 +172,8 @@ pub const SmoothDirectionFieldContext = struct {
             if (!std.math.isFinite(w_f32)) continue;
             const w: f64 = @floatCast(w_f32);
 
-            const theta_h = normalizedHalfedgeAngleRad(it_ctx, d);
-            const theta_twin = normalizedHalfedgeAngleRad(it_ctx, dd);
+            const theta_h = it_ctx.normalizedHalfedgeAngle(d);
+            const theta_twin = it_ctx.normalizedHalfedgeAngle(dd);
             const phi_h = theta_h - theta_twin - std.math.pi;
             const c_phi = @cos(phi_h);
             const s_phi = @sin(phi_h);
