@@ -234,10 +234,10 @@ pub fn sampleBoundaryLoops(
             cloud: *PointCloud,
             s_pos: *PointCloud.PointData(Vec3f),
             s_sp: *PointCloud.PointData(SurfacePoint),
-            sampled: *std.AutoHashMapUnmanaged(u32, void),
+            sampled: *std.AutoHashMapUnmanaged(SurfaceMesh.Vertex, void),
             v: SurfaceMesh.Vertex,
         ) !void {
-            const gop = try sampled.getOrPut(alloc, v.index);
+            const gop = try sampled.getOrPut(alloc, v);
             if (!gop.found_existing) {
                 const p = try cloud.addPoint();
                 s_sp.valuePtr(p).* = .{
@@ -255,7 +255,7 @@ pub fn sampleBoundaryLoops(
     var visited_bd: SurfaceMesh.DartMarker = try .init(sm);
     defer visited_bd.deinit();
 
-    var sampled_verts: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    var sampled_verts: std.AutoHashMapUnmanaged(SurfaceMesh.Vertex, void) = .empty;
     defer sampled_verts.deinit(allocator);
 
     var loop_verts: std.ArrayList(SurfaceMesh.Vertex) = .empty;
