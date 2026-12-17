@@ -40,17 +40,17 @@ const EXEMPLAR_TEXTURE_PATH_SIZE = 128;
 
 pub const BlendingMode = enum { LINEAR, MIXMAX };
 
-const tnb_visu_option = [_]struct { name: []const u8, value: u32 }{
-    .{ .name = "TnB", .value = 0 },
-    .{ .name = "Samples ID", .value = 1 },
-    .{ .name = "UVs", .value = 2 },
-    .{ .name = "Distance to borders", .value = 3 },
-    .{ .name = "Reference direction", .value = 4 },
-    .{ .name = "Scaling value", .value = 5 },
-    .{ .name = "Rotation angle", .value = 6 },
-    .{ .name = "Sample normal", .value = 7 },
-    .{ .name = "Fragment scaling value", .value = 8 },
-    .{ .name = "Fragment rotation angle", .value = 9 },
+const tnb_visu_option = enum {
+    TnB,
+    SamplesID,
+    UVs,
+    DistanceToBorders,
+    ReferenceDirection,
+    ScalingValue,
+    RotationAngle,
+    SampleNormal,
+    FragmentScalingValue,
+    FragmentRotationAngle,
 };
 
 const TnBData = struct {
@@ -68,7 +68,7 @@ const TnBData = struct {
     draw_texture: bool = true,
     initialized: bool = false,
     exemplar_texture_path: [EXEMPLAR_TEXTURE_PATH_SIZE]u8 = @splat(0),
-    current_visu_option: u32 = 0,
+    current_visu_option: tnb_visu_option = .TnB,
     current_focus_sample: u32 = 1,
     imgui_texture_visible: bool = false,
     imgui_screenspace_texture_position_rect_min: Vec2f = .{ -1, -1 },
@@ -616,21 +616,19 @@ pub fn rightPanel(m: *Module) void {
             c.ImGui_PopID();
             c.ImGui_Text("Visualization object");
             c.ImGui_PushID("Visualization");
-            if (c.ImGui_BeginCombo("", tnb_visu_option[@intCast(tnb_data.current_visu_option)].name.ptr, 0)) {
-                for (tnb_visu_option) |option| {
-                    const selected = tnb_data.current_visu_option == option.value;
+            if (c.ImGui_BeginCombo("", @tagName(tnb_data.current_visu_option), 0)) {
+                inline for (0..@typeInfo(tnb_visu_option).@"enum".field_names.len) |i| {
+                    const option: tnb_visu_option = @fromBackingInt(@intCast(@typeInfo(tnb_visu_option).@"enum".field_values[i]));
+                    const selected = tnb_data.current_visu_option == option;
 
-                    if (c.ImGui_SelectableEx(option.name.ptr, selected, 0, .{ .x = 0, .y = 0 })) {
-                        tnb_data.current_visu_option = option.value;
-                        tnb_data.procedural_texturing_parameters.visu_option = option.value;
+                    if (c.ImGui_SelectableEx(@typeInfo(tnb_visu_option).@"enum".field_names[i], selected, 0, .{ .x = 0, .y = 0 })) {
+                        tnb_data.current_visu_option = option;
+                        tnb_data.procedural_texturing_parameters.visu_option = @backingInt(option);
                         smpt.app_ctx.view.requestRedraw();
                     }
 
-                    if (selected) {
-                        c.ImGui_SetItemDefaultFocus();
-                    }
+                    if (selected) c.ImGui_SetItemDefaultFocus();
                 }
-
                 c.ImGui_EndCombo();
             }
             c.ImGui_PopID();
