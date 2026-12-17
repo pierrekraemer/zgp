@@ -28,6 +28,16 @@ uniform sampler2D u_exemplar_texture_priority;
 uniform sampler2D u_exemplar_texture_normal;
 uniform sampler2D u_exemplar_texture_roughness;
 
+// Footprint options
+uniform float u_footprint_scale;
+
+struct Footprint
+{
+  vec2 uv;
+  vec2 dx;
+  vec2 dy;
+};
+
 // input
 in vec3 frag_position;
 in vec3 edge_ref;
@@ -135,14 +145,14 @@ struct mixmaxdata {
   float roughness;
 };
 
-mixmaxdata make_mixmaxdata(vec2 uv, sampler2D color, sampler2D priority, sampler2D normal, sampler2D roughness, float base) {
-  float B = texture(priority, uv).r; //mean of the priorities
-  float M = texture(priority, uv).g; //mean of the priorities squared (see LEAN-mapping)
+mixmaxdata make_mixmaxdata(Footprint fp, sampler2D color, sampler2D priority, sampler2D normal, sampler2D roughness, float base) {
+  float B = textureGrad(priority, fp.uv, fp.dx, fp.dy).r; //mean of the priorities
+  float M = textureGrad(priority, fp.uv, fp.dx, fp.dy).g; //mean of the priorities squared (see LEAN-mapping)
 
   mixmaxdata m;
-  m.color = texture(color, uv).rgb;
-  m.normal = texture(normal, uv).rgb;
-  m.roughness = texture(roughness, uv).r;
+  m.color = textureGrad(color, fp.uv, fp.dx, fp.dy).rgb;
+  m.normal = textureGrad(normal, fp.uv, fp.dx, fp.dy).rgb;
+  m.roughness = textureGrad(roughness, fp.uv, fp.dx, fp.dy).r;
   m.priorities.mean = B;
   m.priorities.variance = M - B * B + base;
   return m;
@@ -163,11 +173,11 @@ mixmaxdata compute_mixmax(mixmaxdata A, mixmaxdata B)
   return result;
 }
 
-mixmaxdata mixMax(vec2 uvA, vec2 uvB, vec2 uvC, vec3 bary, sampler2D albedo, sampler2D priority, sampler2D normal, sampler2D roughness, float micro_priority)
+mixmaxdata mixMax(Footprint fpA, Footprint fpB, Footprint fpC, vec3 bary, sampler2D albedo, sampler2D priority, sampler2D normal, sampler2D roughness, float micro_priority)
 {
-  mixmaxdata A = make_mixmaxdata(uvA, albedo, priority, normal, roughness, micro_priority);
-  mixmaxdata B = make_mixmaxdata(uvB, albedo, priority, normal, roughness, micro_priority);
-  mixmaxdata C = make_mixmaxdata(uvC, albedo, priority, normal, roughness, micro_priority);
+  mixmaxdata A = make_mixmaxdata(fpA, albedo, priority, normal, roughness, micro_priority);
+  mixmaxdata B = make_mixmaxdata(fpB, albedo, priority, normal, roughness, micro_priority);
+  mixmaxdata C = make_mixmaxdata(fpC, albedo, priority, normal, roughness, micro_priority);
 
   bias(A, bary.x);
   bias(B, bary.y);
@@ -308,6 +318,7 @@ vec2 loadCorrectedUV(int id_triangle, int p, vec3 bary)
 //////////////////////////////////////////////// Main //////////////////////////////////////////////////////////////
 void main() {
 
+
   vec3 N = normalize(cross(dFdx(v_frag_position), dFdy(v_frag_position)));
   if(u_normal_interpolated)
   {
@@ -327,7 +338,7 @@ void main() {
   vec3 n2 = vec3(texelFetch(u_vertices_normal, id_vertices.y * 3).x, texelFetch(u_vertices_normal, id_vertices.y * 3 + 1).x, texelFetch(u_vertices_normal, id_vertices.y * 3 + 2).x);
   vec3 n3 = vec3(texelFetch(u_vertices_normal, id_vertices.z * 3).x, texelFetch(u_vertices_normal, id_vertices.z * 3 + 1).x, texelFetch(u_vertices_normal, id_vertices.z * 3 + 2).x);
 
-  vec3 bary = vec3(getBarycentric(vec3(frag_position), p1, p2, p3));
+  vec3 bary = vec3(getBarycentric(frag_position, p1, p2, p3));
 
   vec2 u[3];
   float w[3];
@@ -409,15 +420,21 @@ void main() {
   r[1] = sampleTextureOffset(triangleUVs.samples[1]);
   r[2] = sampleTextureOffset(triangleUVs.samples[2]);
 
-  vec2 uv[3];
-  uv[0] = u[0] + r[0];
-  uv[1] = u[1] + r[1];
-  uv[2] = u[2] + r[2];
+  Footprint fp[3];
+  fp[0].uv = u[0] + r[0];
+  fp[1].uv = u[1] + r[1];
+  fp[2].uv = u[2] + r[2];
+
+  for(int i = 0; i < 3; i++)
+  {
+    fp[i].dx = dFdx(fp[i].uv) * exp2(u_footprint_scale-1);
+    fp[i].dy = dFdy(fp[i].uv) * exp2(u_footprint_scale-1);
+  }
 
   vec3 c[3];
-  c[0] = texture(u_exemplar_texture, uv[0]).xyz;
-  c[1] = texture(u_exemplar_texture, uv[1]).xyz;
-  c[2] = texture(u_exemplar_texture, uv[2]).xyz;
+  c[0] = textureGrad(u_exemplar_texture, fp[0].uv, fp[0].dx, fp[0].dy).xyz;
+  c[1] = textureGrad(u_exemplar_texture, fp[1].uv, fp[1].dx, fp[1].dy).xyz;
+  c[2] = textureGrad(u_exemplar_texture, fp[2].uv, fp[2].dx, fp[2].dy).xyz;
 
   vec3 albedo;
 
@@ -432,7 +449,7 @@ void main() {
   if (u_blending_mode == 1)
   {
     mixmaxdata M;
-    M = mixMax(uv[0], uv[1], uv[2], vec3(w[0], w[1], w[2]), u_exemplar_texture, u_exemplar_texture_priority, u_exemplar_texture_normal, u_exemplar_texture_roughness, u_micro_priority);
+    M = mixMax(fp[0], fp[1], fp[2], vec3(w[0], w[1], w[2]), u_exemplar_texture, u_exemplar_texture_priority, u_exemplar_texture_normal, u_exemplar_texture_roughness, u_micro_priority);
 
     // Normal mapping
     vec3 normal = normalize(M.normal * 2. - 1.);
@@ -497,7 +514,7 @@ void main() {
     break;
     // UV
     case 2:
-    f_color = vec4(uv[u_visu_sample], 0, 1);
+    f_color = vec4(fp[u_visu_sample].uv, 0, 1);
     break;
     // Distance from border
     case 3:

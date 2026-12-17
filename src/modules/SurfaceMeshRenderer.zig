@@ -704,6 +704,21 @@ pub fn rightPanel(m: *Module) void {
                     },
                 }
                 c.ImGui_PopID();
+                if (p.draw_faces_color.type == .scalar) {
+                    const text_min = smr.app_ctx.allocator.print("Min value: {d:.4}", .{p.tri_flat_scalar_per_vertex_shader_parameters.min_value}) catch |err| {
+                        std.debug.print("Failed to allocate text for min value: {}\n", .{err});
+                        return;
+                    };
+                    defer smr.app_ctx.allocator.free(text_min);
+                    const text_max = smr.app_ctx.allocator.print("Max value: {d:.4}", .{p.tri_flat_scalar_per_vertex_shader_parameters.max_value}) catch |err| {
+                        std.debug.print("Failed to allocate text for max value: {}\n", .{err});
+                        return;
+                    };
+                    defer smr.app_ctx.allocator.free(text_max);
+
+                    c.ImGui_Text(text_min.ptr);
+                    c.ImGui_Text(text_max.ptr);
+                }
             },
             .face => {
                 {

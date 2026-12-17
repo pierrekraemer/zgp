@@ -63,6 +63,7 @@ visu_option_uniform: c_int = undefined,
 visu_sample_uniform: c_int = undefined,
 draw_albedo_focused_patch_uniform: c_int = undefined,
 normal_interpolated_uniform: c_int = undefined,
+footprint_scale_uniform: c_int = undefined,
 
 position_attrib: VAO.VertexAttribInfo = undefined,
 edge_ref_attrib: VAO.VertexAttribInfo = undefined,
@@ -120,6 +121,7 @@ pub fn linkAttributes(pt: *ProceduralTexturing) !void {
     pt.tbo_normal_samples_uniform = gl.GetUniformLocation(pt.program.index, "u_normal_samples");
     pt.tbo_samples_texture_position_uniform = gl.GetUniformLocation(pt.program.index, "u_samples_texture_position");
     pt.normal_interpolated_uniform = gl.GetUniformLocation(pt.program.index, "u_normal_interpolated");
+    pt.footprint_scale_uniform = gl.GetUniformLocation(pt.program.index, "u_footprint_scale");
     pt.position_attrib = .{
         .index = @intCast(gl.GetAttribLocation(pt.program.index, "a_position")),
         .size = 3,
@@ -174,6 +176,7 @@ pub const Parameters = struct {
     visu_sample: u32 = 0,
     draw_albedo_for_focused_patch: bool = false,
     normal_interpolated: bool = true,
+    footprint_scale: f32 = 1.0,
 
     pub fn init() Parameters {
         return .{
@@ -324,7 +327,7 @@ pub const Parameters = struct {
         gl.Uniform1ui(p.shader.visu_sample_uniform, p.visu_sample);
         gl.Uniform1i(p.shader.draw_albedo_focused_patch_uniform, @intFromBool(p.draw_albedo_for_focused_patch));
         gl.Uniform1i(p.shader.normal_interpolated_uniform, @intFromBool(p.normal_interpolated));
-
+        gl.Uniform1f(p.shader.footprint_scale_uniform, p.footprint_scale);
         gl.BindVertexArray(p.vao.index);
         defer gl.BindVertexArray(0);
         gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo.index);

@@ -608,6 +608,12 @@ pub fn rightPanel(m: *Module) void {
             }
 
             c.ImGui_SeparatorText("Visualization options");
+            c.ImGui_Text("Footprint scale");
+            c.ImGui_PushID("footprint scale");
+            if (c.ImGui_SliderFloat("", &tnb_data.procedural_texturing_parameters.footprint_scale, 1.0, 11.0)) {
+                smpt.app_ctx.view.requestRedraw();
+            }
+            c.ImGui_PopID();
             c.ImGui_Text("Visualization object");
             c.ImGui_PushID("Visualization");
             if (c.ImGui_BeginCombo("", tnb_visu_option[@intCast(tnb_data.current_visu_option)].name.ptr, 0)) {
