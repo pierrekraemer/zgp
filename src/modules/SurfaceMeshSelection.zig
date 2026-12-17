@@ -143,7 +143,7 @@ pub fn surfaceMeshStdDataChanged(
     switch (std_data) {
         .vertex_position => |maybe_vertex_position| {
             if (maybe_vertex_position) |vertex_position| {
-                const position_vbo: VBO = sms.app_ctx.surface_mesh_store.dataVBO(.vertex, Vec3f, vertex_position);
+                const position_vbo: VBO = sms.app_ctx.surface_mesh_store.dataVBO(vertex_position.gen());
                 sd.point_sphere_shader_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
                 sd.line_cylinder_shader_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
                 sd.tri_flat_shader_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
@@ -177,20 +177,26 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
     const sd = sms.surface_meshes_data.getPtr(sm).?;
 
     switch (sd.selecting_cell_type) {
+        .vertex => if (sd.selected_vertex_set == null) return,
+        .edge => if (sd.selected_edge_set == null) return,
+        .face => if (sd.selected_face_set == null) return,
+        else => unreachable,
+    }
+    const vertex_position = sm_store.surfaceMeshInfo(sm).std_datas.vertex_position orelse return;
+    sm_store.syncDataVBO(.vertex, Vec3f, vertex_position);
+
+    switch (sd.selecting_cell_type) {
         .vertex => {
-            if (sd.selected_vertex_set == null) return;
             sd.point_sphere_shader_parameters.model_view_matrix = @bitCast(view_matrix);
             sd.point_sphere_shader_parameters.projection_matrix = @bitCast(projection_matrix);
             sd.point_sphere_shader_parameters.draw(sm_store.cellSetIBO(.vertex, sd.selected_vertex_set.?));
         },
         .edge => {
-            if (sd.selected_edge_set == null) return;
             sd.line_cylinder_shader_parameters.model_view_matrix = @bitCast(view_matrix);
             sd.line_cylinder_shader_parameters.projection_matrix = @bitCast(projection_matrix);
             sd.line_cylinder_shader_parameters.draw(sm_store.cellSetIBO(.edge, sd.selected_edge_set.?));
         },
         .face => {
-            if (sd.selected_face_set == null) return;
             gl.Enable(gl.POLYGON_OFFSET_FILL);
             gl.PolygonOffset(1.0, 0.0);
             sd.tri_flat_shader_parameters.model_view_matrix = @bitCast(view_matrix);

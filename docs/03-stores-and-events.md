@@ -16,9 +16,9 @@ Every store follows the exact same structural blueprint:
    - Stored in `AutoHashMapUnmanaged(*const Model, *Info)`, accessed via `surfaceMeshInfo(sm)` / `pointCloudInfo(pc)` / `incidenceGraphInfo(ig)`.
    - Contains the model's `std_datas`, primitive `IBO`s, and optional spatial index (`TrianglesBVH` or `PointsKDTree`) with its own `*_last_update` timestamp.
 3. **Lazy GPU Buffer Caching**:
-   - `data_vbo: AutoHashMapUnmanaged(*const DataGen, VBO)`: Created lazily on first call to `store.dataVBO(...)` (filling from `data.data.storage.items`) and automatically re-uploaded whenever `store.*DataUpdated(...)` is called.
-   - Primitive `IBO`s in `SurfaceMeshInfo` (`points_ibo`, `lines_ibo`, `triangles_ibo`, `boundaries_ibo`): Marked dirty on `surfaceMeshConnectivityUpdated(...)` and lazily created/filled on first `primitiveIBO(...)` query during rendering.
-   - `cell_set_ibo` (`SurfaceMeshStore` only): Maps `*const SurfaceMesh.CellSetGen` → `LazyIBO`, lazily created/filled in `cellSetIBO(...)` and marked dirty on `surfaceMeshCellSetUpdated(...)`.
+   - `data_vbo: AutoHashMapUnmanaged(*const DataGen, VBO.Lazy)`: VBO handle created lazily on first call to `store.dataVBO(data.gen())`, marked dirty on `store.*DataUpdated(...)`, and lazily uploaded (or grown when container size exceeds `allocated_bytes`) via `store.syncDataVBO(...)` during rendering.
+   - Primitive `IBO.Lazy`s in `*Info` (`points_ibo` on all three stores; `lines_ibo` & `triangles_ibo` on `SurfaceMeshInfo` / `IncidenceGraphInfo`; `boundaries_ibo` on `SurfaceMeshInfo`): Marked dirty on `store.*ConnectivityUpdated(...)` and lazily created/filled on first `primitiveIBO(...)` query during rendering.
+   - `cell_set_ibo` (`SurfaceMeshStore` only): Maps `*const SurfaceMesh.CellSetGen` → `IBO.Lazy`, lazily created/filled in `cellSetIBO(...)` and marked dirty on `surfaceMeshCellSetUpdated(...)`.
 4. **Timestamp Tracking (`data_last_update`)**:
    - Maps `*const DataGen` → `std.Io.Timestamp`, refreshed on every `store.*DataUpdated(...)` call.
    - Enables reactive staleness checks across `*StdDatas` modules, BVH buttons, and KDTree buttons without manual dirty flags scattered across algorithms.
@@ -67,7 +67,7 @@ Algorithm / Module mutates SurfaceMesh
   |
   +--> Attribute values changed:
   |      call store.surfaceMeshDataUpdated(sm, cell_type, T, data)
-  |        |-- 1. re-upload VBO if cached in data_vbo
+  |        |-- 1. mark VBO dirty if cached in data_vbo (lazily uploaded on syncDataVBO)
   |        |-- 2. update data_last_update[data.gen()] = now()
   |        +-- 3. notify listeners: module.surfaceMeshDataUpdated(...)
   |

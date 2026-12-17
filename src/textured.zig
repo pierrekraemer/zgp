@@ -73,11 +73,11 @@ fn prepare(ctx: *AppContext) !void {
     const pd = ctx.surface_mesh_parameterization.surfaceMeshParameterizationData(sm);
     try pd.generateSamples(&info.bvh, positions, info.std_datas.face_normal.?, minimum_distance, null);
     if (pd.samples.?.nbPoints() < 3) return error.TooFewSamples;
-    pd.connectSamples(info.std_datas.edge_length.?, info.std_datas.corner_angle.?) catch |err| {
+    pd.connectSamples(positions, info.std_datas.edge_length.?, info.std_datas.corner_angle.?) catch |err| {
         std.log.err("Connect samples failed at distance {d}: {t}", .{ minimum_distance, err });
         return err;
     };
-    pd.parameterizeSamplePatches() catch |err| {
+    pd.parameterizeSamplePatches(positions, .{}) catch |err| {
         std.log.err("Parameterize sample patches failed at distance {d}: {t}", .{ minimum_distance, err });
         return err;
     };

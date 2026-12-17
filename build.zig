@@ -93,7 +93,7 @@ pub fn build(b: *std.Build) void {
 
     const gl_bindings = zigglgen.generateModule(b, .{
         .api = .gl,
-        .version = .@"4.6",
+        .version = .@"4.1",
         .profile = .core,
         // .extensions = &.{ .ARB_clip_control, .NV_scissor_exclusive },
     });

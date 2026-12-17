@@ -11,6 +11,7 @@ const Data = @import("../utils/data.zig").Data;
 texture_index: c_uint = 0,
 buffer_index: c_uint = 0,
 own_buffer: bool = false,
+buffer_bytes: usize = 0,
 
 pub fn init() TextureBuffer {
     var t: TextureBuffer = .{};
@@ -20,22 +21,34 @@ pub fn init() TextureBuffer {
     return t;
 }
 
-pub fn bufferMemoryAllocation(t: *TextureBuffer, size: isize, internal_format: u32, format: u32, datatype: u32) void {
+pub fn bufferMemoryAllocation(t: *TextureBuffer, size: usize, internal_format: u32) void {
     gl.GenBuffers(1, (&t.buffer_index)[0..1]);
     t.own_buffer = true;
     gl.BindBuffer(gl.TEXTURE_BUFFER, t.buffer_index);
     defer gl.BindBuffer(gl.TEXTURE_BUFFER, 0);
-    gl.BufferData(gl.TEXTURE_BUFFER, size, null, gl.DYNAMIC_DRAW);
-    gl.ClearBufferData(gl.TEXTURE_BUFFER, internal_format, format, datatype, null);
+    t.buffer_bytes = size;
+    gl.BufferData(gl.TEXTURE_BUFFER, @intCast(size), null, gl.DYNAMIC_DRAW);
+    zeroBoundBuffer(t.buffer_bytes);
     gl.BindTexture(gl.TEXTURE_BUFFER, t.texture_index);
     defer gl.BindTexture(gl.TEXTURE_BUFFER, 0);
     gl.TexBuffer(gl.TEXTURE_BUFFER, internal_format, t.buffer_index);
 }
 
-pub fn clearBuffer(t: *TextureBuffer, internal_format: u32, format: u32, datatype: u32) void {
+pub fn clearBuffer(t: *TextureBuffer) void {
     gl.BindBuffer(gl.TEXTURE_BUFFER, t.buffer_index);
     defer gl.BindBuffer(gl.TEXTURE_BUFFER, 0);
-    gl.ClearBufferData(gl.TEXTURE_BUFFER, internal_format, format, datatype, null);
+    zeroBoundBuffer(t.buffer_bytes);
+}
+
+// OpenGL 4.1 has no glClearBufferData. Reuse a fixed zero block for both scalar and vector fields.
+fn zeroBoundBuffer(size: usize) void {
+    const zeros: [64 * 1024]u8 = @splat(0);
+    var offset: usize = 0;
+    while (offset < size) {
+        const count = @min(zeros.len, size - offset);
+        gl.BufferSubData(gl.TEXTURE_BUFFER, @intCast(offset), @intCast(count), &zeros);
+        offset += count;
+    }
 }
 
 pub fn updateTextureBufferObject(tbo: *TextureBuffer, index: usize, comptime T: type, value: T) void {

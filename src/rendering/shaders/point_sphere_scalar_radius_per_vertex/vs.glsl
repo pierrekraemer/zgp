@@ -12,8 +12,11 @@ flat out float v_radius;
 
 float scale_and_clamp_to_0_1(float x, float min, float max)
 {
-  float v = (x - min) / (max - min);
-  return clamp(v, 0.0, 1.0);
+  float range = max - min;
+  bool invalid = (range <= 0.0) || isnan(x);
+  float safe_range = mix(range, 1.0, range <= 0.0);
+  float v = clamp((x - min) / safe_range, 0.0, 1.0);
+  return mix(v, 0.5, invalid);
 }
 
 vec3 color_map_blue_white_red(float x)

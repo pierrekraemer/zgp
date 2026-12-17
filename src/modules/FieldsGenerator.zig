@@ -149,7 +149,7 @@ pub fn surfaceMeshStdDataChanged(
     switch (std_data) {
         .vertex_position => |maybe_vertex_position| {
             if (maybe_vertex_position) |vertex_position| {
-                const position_vbo = fg.app_ctx.surface_mesh_store.dataVBO(.vertex, Vec3f, vertex_position);
+                const position_vbo = fg.app_ctx.surface_mesh_store.dataVBO(vertex_position.gen());
                 fgd.point_sphere_shader_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
             } else {
                 fgd.point_sphere_shader_parameters.unsetVertexAttribArray(.position);

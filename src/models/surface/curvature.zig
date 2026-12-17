@@ -205,7 +205,7 @@ pub fn vertexGaussianCurvature(
 ) f32 {
     var base: f32 = std.math.tau;
     const d = sm.dart(vertex);
-    if (sm.isOrbitIncidentToBoundary(d, .vertex)) {
+    if (sm.isBoundaryVertex(vertex)) {
         base = std.math.pi;
     }
     var angle_sum: f32 = 0.0;

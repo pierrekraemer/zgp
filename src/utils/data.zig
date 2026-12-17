@@ -115,12 +115,6 @@ pub fn Data(comptime T: type) type {
         }
 
         pub fn copyFrom(self: *Self, other: *const Self) void {
-            assert(self.data_gen.container == other.data_gen.container);
-            self.copyFromMatchingLayout(other);
-        }
-
-        /// The caller guarantees that both containers use the same index layout.
-        pub fn copyFromMatchingLayout(self: *Self, other: *const Self) void {
             assert(self.storage.items.len == other.storage.items.len);
             if (self == other) return;
             @memcpy(self.storage.items, other.storage.items);
@@ -248,6 +242,54 @@ pub fn Data(comptime T: type) type {
             }
             return .{ min, max };
         }
+        pub fn finiteMinMaxValues(
+            self: *const Self,
+            context: anytype,
+            comptime compareFn: fn (ctx: @TypeOf(context), a: T, b: T) std.math.Order,
+        ) ?struct { T, T } {
+            const t_info = @typeInfo(T);
+            switch (t_info) {
+                .float, .int => {},
+                .array => {
+                    const s_info = @typeInfo(vec.ScalarTypeOf(T));
+                    if (s_info != .float and s_info != .int) {
+                        @compileError("finiteMinMaxValues only supports float, int, or array of float/int types");
+                    }
+                },
+                else => @compileError("finiteMinMaxValues only supports float, int, or array of float/int types"),
+            }
+            var min: T = undefined;
+            var max: T = undefined;
+            var found = false;
+            var it = self.constIterator();
+            while (it.next()) |element| {
+                const v = element.value_ptr.*;
+                const is_finite = switch (t_info) {
+                    .float => std.math.isFinite(v),
+                    .int => true,
+                    .array => switch (@typeInfo(vec.ScalarTypeOf(T))) {
+                        .float => vec.isFinite(v),
+                        .int => true,
+                        else => unreachable,
+                    },
+                    else => unreachable,
+                };
+                if (!is_finite) continue;
+                if (!found) {
+                    min = v;
+                    max = v;
+                    found = true;
+                } else {
+                    if (compareFn(context, v, min) == .lt) {
+                        min = v;
+                    }
+                    if (compareFn(context, v, max) == .gt) {
+                        max = v;
+                    }
+                }
+            }
+            return if (found) .{ min, max } else null;
+        }
         pub fn meanValue(self: *const Self) T {
             const t_info = @typeInfo(T);
             var sum: T = switch (t_info) {
@@ -348,9 +390,9 @@ pub const DataContainer = struct {
             // else, only the structure of the DataContainer is copied
             // and the internal is_active & nb_refs data are created and copied from the src ones
             dst.is_active = try dst.addData(bool, "__is_active");
-            dst.is_active.copyFromMatchingLayout(src.is_active);
+            dst.is_active.copyFrom(src.is_active);
             dst.nb_refs = try dst.addData(u32, "__nb_refs");
-            dst.nb_refs.copyFromMatchingLayout(src.nb_refs);
+            dst.nb_refs.copyFrom(src.nb_refs);
         }
         dst.first_inactive_index = src.first_inactive_index;
         dst.nb_inactive_indices = src.nb_inactive_indices;

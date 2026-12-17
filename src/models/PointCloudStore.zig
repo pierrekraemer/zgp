@@ -36,9 +36,14 @@ pub const PointCloudStdDatas = struct {
 pub const PointCloudStdData = types_utils.UnionFromStruct(PointCloudStdDatas);
 pub const PointCloudStdDataTag = std.meta.Tag(PointCloudStdData);
 
+pub const Primitive = enum {
+    points,
+};
+
 /// This struct holds information related to a PointCloud, including:
 /// - its standard datas
-/// - the IBOs (for rendering).
+/// - KDTree,
+/// - primitive IBOs (for rendering).
 /// The PointCloudInfo associated with a PointCloud is accessible via the pointCloudInfo function.
 const PointCloudInfo = struct {
     std_datas: PointCloudStdDatas = .{},
@@ -46,13 +51,8 @@ const PointCloudInfo = struct {
     kdtree: kdtree.PointsKDTree = .{},
     kdtree_last_update: ?std.Io.Timestamp = null,
 
-    points_ibo: IBO,
+    points_ibo: IBO.Lazy = .{},
 
-    pub fn init() PointCloudInfo {
-        return .{
-            .points_ibo = .init(),
-        };
-    }
     pub fn deinit(pci: *PointCloudInfo) void {
         pci.kdtree.deinit();
         pci.points_ibo.deinit();
@@ -70,9 +70,9 @@ point_clouds_info: std.AutoHashMapUnmanaged(*const PointCloud, PointCloudInfo),
 selected_model: *ModelSelection = undefined, // set in AppContext wireUp
 
 // each DataGen can be associated with a VBO
-// once a VBO has been requested for a Data (in dataVBO) it is stored in this map
-// and updated upon calls to pointCloudDataUpdated
-data_vbo: std.AutoHashMapUnmanaged(*const DataGen, VBO),
+// once a VBO has been requested for a Data (in dataVBO) it is stored in this map,
+// marked dirty upon calls to pointCloudDataUpdated, and lazily filled on the next syncDataVBO call
+data_vbo: std.AutoHashMapUnmanaged(*const DataGen, VBO.Lazy),
 // stores the last update time for each DataGen
 // updated upon calls to pointCloudDataUpdated
 data_last_update: std.AutoHashMapUnmanaged(*const DataGen, std.Io.Timestamp),
@@ -167,7 +167,7 @@ pub fn registerPointCloud(pcs: *PointCloudStore, name: []const u8, pc: *PointClo
     errdefer _ = pcs.point_clouds.swapRemove(owned_name);
 
     // store the PointCloudInfo in the map
-    try pcs.point_clouds_info.put(pcs.allocator, pc, .init());
+    try pcs.point_clouds_info.put(pcs.allocator, pc, .{});
 
     // dispatch call to listeners
     for (pcs.listeners.items) |module| {
@@ -216,10 +216,9 @@ pub fn pointCloudDataUpdated(
     comptime T: type,
     data: PointCloud.PointData(T),
 ) void {
-    // if it exists, update the VBO with the data
-    const maybe_vbo = pcs.data_vbo.getPtr(data.gen());
-    if (maybe_vbo) |vbo| {
-        vbo.fillFrom(T, data.data.storage.items);
+    // if a VBO exists for this Data, mark it dirty so it is lazily filled on next render
+    if (pcs.data_vbo.getPtr(data.gen())) |lazy_vbo| {
+        lazy_vbo.dirty = true;
     }
 
     // update the last known data update time
@@ -236,9 +235,8 @@ pub fn pointCloudDataUpdated(
 pub fn pointCloudConnectivityUpdated(pcs: *PointCloudStore, pc: *PointCloud) void {
     const info = pcs.point_clouds_info.getPtr(pc).?;
 
-    info.points_ibo.fillFromPointCloud(pc, pcs.allocator) catch |err| {
-        zgp_log.err("Failed to fill points IBO for PointCloud: {}", .{err});
-    };
+    // mark the primitive IBO dirty so it is lazily filled on next render
+    info.points_ibo.dirty = true;
 
     // dispatch call to listeners
     for (pcs.listeners.items) |module| {
@@ -248,18 +246,52 @@ pub fn pointCloudConnectivityUpdated(pcs: *PointCloudStore, pc: *PointCloud) voi
 
 pub fn dataVBO(
     pcs: *PointCloudStore,
-    comptime T: type,
-    data: PointCloud.PointData(T),
+    data_gen: *const DataGen,
 ) VBO {
-    const vbo = pcs.data_vbo.getOrPut(pcs.allocator, data.gen()) catch |err| {
+    const entry = pcs.data_vbo.getOrPut(pcs.allocator, data_gen) catch |err| {
         zgp_log.err("Failed to get or add VBO in the registry: {}", .{err});
         return VBO.init(); // return a dummy VBO
     };
-    if (!vbo.found_existing) {
-        vbo.value_ptr.* = VBO.init();
-        vbo.value_ptr.*.fillFrom(T, data.data.storage.items); // on VBO creation, fill it with the data
+    if (!entry.found_existing) {
+        entry.value_ptr.* = .init();
     }
-    return vbo.value_ptr.*;
+    return entry.value_ptr.vbo;
+}
+
+pub fn syncDataVBO(
+    pcs: *PointCloudStore,
+    comptime T: type,
+    data: PointCloud.PointData(T),
+) void {
+    if (pcs.data_vbo.getPtr(data.gen())) |lazy_vbo| {
+        lazy_vbo.syncFrom(T, data.data.storage.items);
+    }
+}
+
+pub fn primitiveIBO(
+    pcs: *PointCloudStore,
+    pc: *PointCloud,
+    primitive: Primitive,
+) IBO {
+    const info = pcs.point_clouds_info.getPtr(pc).?;
+    const lazy_ibo = switch (primitive) {
+        .points => &info.points_ibo,
+    };
+    if (lazy_ibo.ibo == null) {
+        lazy_ibo.ibo = .init();
+    }
+    if (lazy_ibo.dirty) {
+        const res = switch (primitive) {
+            .points => lazy_ibo.ibo.?.fillFromPointCloud(pc, pcs.allocator),
+        };
+        if (res) {
+            lazy_ibo.dirty = false;
+        } else |err| {
+            zgp_log.err("Failed to fill {s} IBO for PointCloud: {}", .{ @tagName(primitive), err });
+            lazy_ibo.ibo.?.fillFromIndexSlice(&.{}, &.{});
+        }
+    }
+    return lazy_ibo.ibo.?;
 }
 
 pub fn dataLastUpdate(pcs: *PointCloudStore, data_gen: *const DataGen) ?std.Io.Timestamp {

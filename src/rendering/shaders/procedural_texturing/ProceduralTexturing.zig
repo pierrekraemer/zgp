@@ -239,8 +239,8 @@ pub const Parameters = struct {
     }
 
     pub fn initFieldTBOBuffer(p: *Parameters, size: usize) void {
-        p.tbo_scaling_tile.bufferMemoryAllocation(@intCast(size * @sizeOf(f32)), gl.R32F, gl.RED, gl.FLOAT);
-        p.tbo_rotation_tile.bufferMemoryAllocation(@intCast(size * @sizeOf(Vec3f)), gl.RGB32F, gl.RGB, gl.FLOAT);
+        p.tbo_scaling_tile.bufferMemoryAllocation(size * @sizeOf(f32), gl.R32F);
+        p.tbo_rotation_tile.bufferMemoryAllocation(size * @sizeOf(Vec3f), gl.RGB32F);
     }
 
     pub fn updateFieldTBO(tbo: TextureBuffer, cells: std.ArrayList(SurfaceMesh.Cell), samplesID_per_vertex: SurfaceMesh.CellData(.vertex, i32), field_datatype: type, field: SurfaceMesh.CellData(.vertex, field_datatype)) void {

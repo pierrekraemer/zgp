@@ -15,6 +15,19 @@ const Primitive = enum {
     triangles,
 };
 
+pub const Lazy = struct {
+    ibo: ?IBO = null,
+    dirty: bool = true,
+
+    pub fn deinit(self: *Lazy) void {
+        if (self.ibo) |*ibo| {
+            ibo.deinit();
+        }
+        self.ibo = null;
+        self.dirty = true;
+    }
+};
+
 // this buffer stores the vertex indices of the primitives to render
 // (1 index per point, 2 indices per line, 3 indices per triangle, etc.)
 index: c_uint = 0,
@@ -88,13 +101,18 @@ pub fn fillFromIndexSlice(i: *IBO, indices: []const u32, cell_indices: []const u
 // TODO: PointCloud, SurfaceMesh & IncidenceGraph types should not really be here
 
 pub fn fillFromPointCloud(i: *IBO, pc: *PointCloud, allocator: std.mem.Allocator) !void {
-    var indices = try std.ArrayList(u32).initCapacity(allocator, 1024);
+    i.primitive = .points;
+    const nb_points = pc.nbPoints();
+    if (nb_points == 0) {
+        i.fillFromIndexSlice(&.{}, &.{});
+        return;
+    }
+    var indices = try std.ArrayList(u32).initCapacity(allocator, nb_points);
     defer indices.deinit(allocator);
     var p_it = pc.pointIterator();
     while (p_it.next()) |p| {
         try indices.append(allocator, p);
     }
-    i.primitive = .points;
     i.fillFromIndexSlice(indices.items, &.{});
 }
 

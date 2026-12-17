@@ -80,8 +80,8 @@ pub const Parameters = struct {
     ambiant_color: [4]f32 = .{ 0.1, 0.1, 0.1, 1 },
     light_position: [3]f32 = .{ -10, 0, 100 },
     sphere_radius: f32 = 0.001,
-    min_value: f32 = 0.0,
-    max_value: f32 = 1.0,
+    min_value: f32 = std.math.floatMax(f32),
+    max_value: f32 = -std.math.floatMax(f32),
 
     const VertexAttrib = enum {
         position,
