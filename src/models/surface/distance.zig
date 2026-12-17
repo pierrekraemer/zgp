@@ -126,11 +126,25 @@ pub fn multiSourceDijkstraDistancesAndSources(
     vertex_distance: *SurfaceMesh.VertexData(f32),
     vertex_source: *SurfaceMesh.VertexData(?SurfaceMesh.Vertex),
 ) !void {
+    return multiSourceDijkstraTree(allocator, sm, source_vertices, edge_weight, vertex_distance, vertex_source, null);
+}
+
+/// Optionally record the incoming dart for every reached vertex so callers can reconstruct paths.
+pub fn multiSourceDijkstraTree(
+    allocator: std.mem.Allocator,
+    sm: *SurfaceMesh,
+    source_vertices: []SurfaceMesh.Vertex,
+    edge_weight: SurfaceMesh.EdgeData(f32),
+    vertex_distance: *SurfaceMesh.VertexData(f32),
+    vertex_source: *SurfaceMesh.VertexData(?SurfaceMesh.Vertex),
+    predecessor: ?*SurfaceMesh.VertexData(?SurfaceMesh.Dart),
+) !void {
     assert(source_vertices.len > 0);
 
     // initialize all vertex distances to infinity and sources to null
     vertex_distance.data.fill(std.math.inf(f32));
     vertex_source.data.fill(null);
+    if (predecessor) |tree| tree.data.fill(null);
 
     // Priority queue type for vertices of the SurfaceMesh, ordered by their distance from the closest source vertex
     const VertexInfo = struct {
@@ -170,6 +184,7 @@ pub fn multiSourceDijkstraDistancesAndSources(
             if (new_distance < vertex_distance.value(nv)) {
                 vertex_distance.valuePtr(nv).* = new_distance;
                 vertex_source.valuePtr(nv).* = vertex_source.value(v);
+                if (predecessor) |tree| tree.valuePtr(nv).* = d;
                 try queue.push(allocator, .{ .vertex = nv, .distance = new_distance });
             }
         }
