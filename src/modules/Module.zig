@@ -1,7 +1,7 @@
 const Module = @This();
 
 const c = @import("c");
-
+const std = @import("std");
 const DataGen = @import("../utils/data.zig").DataGen;
 
 const mat = @import("../geometry/mat.zig");
@@ -24,6 +24,7 @@ pub const SupportedModels = struct {
 
 name: []const u8,
 supported_models: SupportedModels = .{},
+receiveSdlEventsWhenImGuiCapturesMouse: bool = false,
 vtable: *const VTable,
 
 const VTable = struct {
@@ -47,6 +48,7 @@ const VTable = struct {
     incidenceGraphDestroyed: *const fn (m: *Module, incidence_graph: *IncidenceGraph) void = defaultIncidenceGraphDestroyed,
     incidenceGraphConnectivityUpdated: *const fn (m: *Module, incidence_graph: *IncidenceGraph) void = defaultIncidenceGraphConnectivityUpdated,
     incidenceGraphStdDataChanged: *const fn (m: *Module, incidence_graph: *IncidenceGraph, std_data: IncidenceGraphStdData) void = defaultIncidenceGraphStdDataChanged,
+    surfaceMeshDataUpdatedWithCells: ?*const fn (m: *Module, surface_mesh: *SurfaceMesh, cell_type: SurfaceMesh.CellType, data_gen: *const DataGen, cells: std.ArrayList(u32)) void = defaultSurfaceMeshDataUpdatedWithCell,
     incidenceGraphDataUpdated: *const fn (m: *Module, incidence_graph: *IncidenceGraph, cell_type: IncidenceGraph.CellType, data_gen: *const DataGen) void = defaultIncidenceGraphDataUpdated,
 
     // UI events
@@ -106,6 +108,12 @@ pub fn defaultSurfaceMeshDataUpdated(_: *Module, _: *SurfaceMesh, _: SurfaceMesh
 pub fn surfaceMeshDataUpdated(m: *Module, sm: *SurfaceMesh, cell_type: SurfaceMesh.CellType, data_gen: *const DataGen) void {
     m.vtable.surfaceMeshDataUpdated(m, sm, cell_type, data_gen);
 }
+
+pub fn defaultSurfaceMeshDataUpdatedWithCell(_: *Module, _: *SurfaceMesh, _: SurfaceMesh.CellType, _: *const DataGen, _: std.ArrayList(u32)) void {}
+pub fn surfaceMeshDataUpdatedWithCell(m: *Module, sm: *SurfaceMesh, cell_type: SurfaceMesh.CellType, data_gen: *const DataGen, cells: std.ArrayList(u32)) void {
+    if (m.vtable.surfaceMeshDataUpdatedWithCells) |func| func(m, sm, cell_type, data_gen, cells);
+}
+
 pub fn defaultSurfaceMeshCellSetUpdated(_: *Module, _: *SurfaceMesh, _: SurfaceMesh.CellType, _: *const SurfaceMesh.CellSetGen) void {}
 pub fn surfaceMeshCellSetUpdated(m: *Module, sm: *SurfaceMesh, cell_type: SurfaceMesh.CellType, cell_set_gen: *const SurfaceMesh.CellSetGen) void {
     m.vtable.surfaceMeshCellSetUpdated(m, sm, cell_type, cell_set_gen);

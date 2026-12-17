@@ -29,6 +29,12 @@
         .predicates = .{
             .path = "src/thirdparty/predicates",
         },
+        .tinyexr = .{
+            .path = "src/thirdparty/tinyexr",
+        },
+        .zstbi = .{
+            .path = "src/thirdparty/zstbi",
+        },
     },
     .paths = .{
         "build.zig",

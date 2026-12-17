@@ -17,7 +17,14 @@ fn addIncludePathsToTranslateC(translate_c: *const Translator, lib: *std.Build.S
 }
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
+    const host = b.graph.host.result;
+    // The bundled Eigen headers compile with the baseline x86-64 CPU on Windows.
+    const target = b.standardTargetOptions(.{
+        .default_target = if (host.os.tag == .windows and host.cpu.arch == .x86_64)
+            .{ .cpu_model = .baseline }
+        else
+            .{},
+    });
     const optimize = b.standardOptimizeOption(.{});
     const debug_deps = b.option(bool, "debug-deps", "Build C/C++ dependencies in debug mode when zgp is built in debug mode") orelse false;
     const deps_optimize: std.lang.Optimize = if (!debug_deps and optimize == .debug) .fast else optimize;
@@ -131,11 +138,56 @@ pub fn build(b: *std.Build) void {
     });
     // exe.lto = lto;
     exe.root_module.addIncludePath(b.path("src"));
+
+    // NSIGHT
+
+    // Nsight Graphics rejects the ELF layout of the self-hosted linker output ("invalid elf") and never injects its capture library.
+    // Running it through the system strip rewrites a standard layout that Nsight accepts.
+    const nsight_strip = b.addSystemCommand(&.{ "strip", "--strip-debug" });
+    nsight_strip.addArtifactArg(exe);
+    nsight_strip.addArg("-o");
+    const nsight_exe = nsight_strip.addOutputFileArg("zgp-nsight");
+
+    const nsight_step = b.step("nsight", "Build zgp-nsight, a copy of the app that Nsight Graphics can inject into");
+    nsight_step.dependOn(&b.addInstallBinFile(nsight_exe, "zgp-nsight").step);
+
+    // TINYEXR
+    const tinyexr_dep = b.dependency("tinyexr", .{
+        .target = target,
+        .optimize = optimize,
+        // .lto = lto,
+    });
+    const tinyexr_lib = tinyexr_dep.artifact("tinyexr");
+    addIncludePathsToTranslateC(&translator, tinyexr_lib);
+    c_mod.linkLibrary(tinyexr_lib);
+
+    const zstbi_dep = b.dependency("zstbi", .{
+        .target = target,
+        .optimize = optimize,
+    });
+
+    exe_mod.addImport("zstbi", zstbi_dep.module("root"));
+
     b.installArtifact(exe);
 
-    b.installFile("src/ui/DroidSans.ttf", "share/zgp/fonts/DroidSans.ttf");
-    b.installFile("src/ui/fa-regular-400.ttf", "share/zgp/fonts/fa-regular-400.ttf");
-    b.installFile("src/ui/fa-solid-900.ttf", "share/zgp/fonts/fa-solid-900.ttf");
+    const textured_mod = b.createModule(.{
+        .root_source_file = b.path("src/textured.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    textured_mod.addImport("c", c_mod);
+    textured_mod.addImport("gl", gl_bindings);
+    textured_mod.addImport("zstbi", zstbi_dep.module("root"));
+    const textured = b.addInstallArtifact(b.addExecutable(.{ .name = "zgp-textured", .root_module = textured_mod }), .{});
+    b.getInstallStep().dependOn(&textured.step);
+    const textured_step = b.step("textured", "Build the automatic textured mesh viewer");
+    textured_step.dependOn(&textured.step);
+
+    for ([_][]const u8{ "DroidSans.ttf", "fa-regular-400.ttf", "fa-solid-900.ttf" }) |font| {
+        const install_font = b.addInstallFile(b.path(b.fmt("src/ui/{s}", .{font})), b.fmt("share/zgp/fonts/{s}", .{font}));
+        b.getInstallStep().dependOn(&install_font.step);
+        textured_step.dependOn(&install_font.step);
+    }
 
     // RUN CMD
 

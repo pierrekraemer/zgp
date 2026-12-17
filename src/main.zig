@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const zstbi = @import("zstbi");
 const c = @import("c");
 
 const AppContext = @import("AppContext.zig");
@@ -106,8 +107,9 @@ pub fn main(init: std.process.Init) !u8 {
         }
     };
 
+    zstbi.init(io, allocator);
+    defer zstbi.deinit();
     zgp_log.info("Thread mode: {s}", .{if (builtin.single_threaded) "single-threaded" else "multi-threaded"});
-
     const status: u8 = @truncate(@as(c_uint, @bitCast(c.SDL_RunApp(@intCast(empty_argv.len), @ptrCast(&empty_argv), sdlMainC, null))));
     return app_err.load() orelse status;
 }

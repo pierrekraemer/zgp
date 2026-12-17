@@ -67,9 +67,10 @@ pub fn updateViewMatrix(c: *Camera) void {
 }
 
 pub fn updateProjectionMatrix(c: *Camera) void {
+    const far = 1000.0;
     c.projection_matrix = switch (c.projection_type) {
-        .perspective => mat.perspective(c.field_of_view, c.aspect_ratio, 0.01, 5.0),
-        .orthographic => mat.orthographic(c.aspect_ratio * -c.view_matrix[3][2], -c.view_matrix[3][2], 0.01, 5.0),
+        .perspective => mat.perspective(c.field_of_view, c.aspect_ratio, 0.01, far),
+        .orthographic => mat.orthographic(c.aspect_ratio * -c.view_matrix[3][2], -c.view_matrix[3][2], 0.01, far),
     };
     c.projection_matrix_inv = blk: {
         const m_proj = mat.cast(f64, c.projection_matrix);

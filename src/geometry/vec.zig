@@ -32,6 +32,37 @@ pub fn ScalarTypeOf(comptime V: type) type {
     return vec_info.array.child;
 }
 
+pub fn vec2dToVec2f(v: Vec2d) Vec2f {
+    return .{ @floatCast(v[0]), @floatCast(v[1]) };
+}
+
+pub fn vec2fToVec2d(v: Vec2f) Vec2d {
+    return .{ @floatCast(v[0]), @floatCast(v[1]) };
+}
+
+pub fn vec3dToVec3f(v: Vec3d) Vec3f {
+    return .{ @floatCast(v[0]), @floatCast(v[1]), @floatCast(v[2]) };
+}
+pub fn vec3fToVec3d(v: Vec3f) Vec3d {
+    return .{ @floatCast(v[0]), @floatCast(v[1]), @floatCast(v[2]) };
+}
+
+pub fn printVec(v: anytype) void {
+    std.debug.print("-----------------\n", .{});
+
+    for (v) |val| {
+        std.debug.print("{:.6} ", .{val});
+    }
+    std.debug.print(")\n", .{});
+
+    std.debug.print("-----------------\n", .{});
+}
+
+// // Return the SIMD representation type corresponding to the given Vec type
+// pub fn SIMDVecTypeOf(comptime V: type) type {
+//     return @Vector(dim(V), ScalarTypeOf(V));
+// }
+
 // Return a vec with each component set to the corresponding component of the given vec, casted to the given Scalar type
 // example usage:
 // const vf: Vec3f = ...

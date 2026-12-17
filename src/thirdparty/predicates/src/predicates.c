@@ -116,6 +116,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+
+#ifdef _WIN32
+/* Windows rand() supplies 15 bits per call. The generators below use 31. */
+static long random(void)
+{
+  long high = rand() & 0x7fff;
+  long middle = rand() & 0x7fff;
+  return (high << 16) | (middle << 1) | (rand() & 1);
+}
+#endif
 // #include <sys/time.h>
 
 /* On some machines, the exact arithmetic routines might be defeated by the  */

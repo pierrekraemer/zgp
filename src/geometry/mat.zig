@@ -1,6 +1,7 @@
 const std = @import("std");
 const math = std.math;
 const assert = std.debug.assert;
+const eigen = @import("eigen.zig");
 
 const vec = @import("vec.zig");
 
@@ -44,6 +45,35 @@ pub fn VectorTypeOf(comptime M: type) type {
     return mat_info.array.child;
 }
 
+pub fn mat2dToMat2f(m: Mat2d) Mat2f {
+    return .{
+        vec.vec2dToVec2f(m[0]),
+        vec.vec2dToVec2f(m[1]),
+    };
+}
+
+pub fn mat2fToMat2d(m: Mat2f) Mat2d {
+    return .{
+        vec.vec2fToVec2d(m[0]),
+        vec.vec2fToVec2d(m[1]),
+    };
+}
+
+pub fn mat3dToMat3f(m: Mat3d) Mat3f {
+    return .{
+        vec.vec3dToVec3f(m[0]),
+        vec.vec3dToVec3f(m[1]),
+        vec.vec3dToVec3f(m[2]),
+    };
+}
+
+pub fn mat3fToMat3d(m: Mat3f) Mat3d {
+    return .{
+        vec.vec3fToVec3d(m[0]),
+        vec.vec3fToVec3d(m[1]),
+        vec.vec3fToVec3d(m[2]),
+    };
+}
 // Return the type of the components of the given Mat type
 pub fn ScalarTypeOf(comptime M: type) type {
     return vec.ScalarTypeOf(VectorTypeOf(M));
@@ -60,6 +90,18 @@ pub fn cast(comptime S: type, m: anytype) Mat(dim(@TypeOf(m)), S) {
         result[i] = vec.cast(S, m[i]);
     }
     return result;
+}
+
+pub fn print(matrix: anytype) void {
+    const M = @TypeOf(matrix);
+    const d = dim(M);
+
+    for (0..d) |row| {
+        for (0..d) |col| {
+            std.debug.print("{any}\t", .{matrix[col][row]});
+        }
+        std.debug.print("\n", .{});
+    }
 }
 
 // Return an identity matrix of the given type
@@ -289,4 +331,16 @@ pub fn rotMat3FromAxisAndAngle(
         vec.normalized(axis),
         angle,
     );
+}
+
+pub fn inverse2DMatrix(m: Mat2f) Mat2f {
+    const mat_double = mat2fToMat2d(m);
+    const inv_mat_double = eigen.computeInverse2d(mat_double).?;
+    return mat2dToMat2f(inv_mat_double);
+}
+
+pub fn inverse3DMatrix(m: Mat3f) Mat3f {
+    const mat_double = mat3fToMat3d(m);
+    const inv_mat_double = eigen.computeInverse3d(mat_double).?;
+    return mat3dToMat3f(inv_mat_double);
 }

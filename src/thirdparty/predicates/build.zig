@@ -7,6 +7,7 @@ pub fn build(b: *std.Build) void {
     const mod = b.addModule("predicates", .{
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
     });
 
     const lib = b.addLibrary(.{
@@ -21,7 +22,7 @@ pub fn build(b: *std.Build) void {
         .files = &.{
             "predicates.c",
         },
-        .flags = &.{"-ffp-contract=off"},
+        .flags = &.{"-std=gnu17", "-ffp-contract=off"},
     });
     lib.installHeadersDirectory(
         b.path("include"),
