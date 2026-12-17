@@ -92,7 +92,7 @@ pub const SmoothDirectionFieldContext = struct {
     sol_buf: []eigen.Scalar,
 
     anchors: std.ArrayList(Anchor),
-    anchor_map: std.AutoHashMapUnmanaged(u32, usize),
+    anchor_map: std.AutoHashMapUnmanaged(SurfaceMesh.Vertex, usize),
     schur_mat: DenseMatrix,
     factorized_schur: FactorizedDenseMatrix,
     schur_rhs: std.ArrayList(eigen.Scalar),
@@ -292,7 +292,7 @@ pub const SmoothDirectionFieldContext = struct {
 
     /// Return true if `vertex` is currently registered as an anchor.
     pub fn hasAnchor(ctx: *const SmoothDirectionFieldContext, vertex: SurfaceMesh.Vertex) bool {
-        return ctx.anchor_map.contains(vertex.index);
+        return ctx.anchor_map.contains(vertex);
     }
 
     /// Add or update an anchor vertex with a target angle in radians [0, 2*pi).
@@ -300,7 +300,7 @@ pub const SmoothDirectionFieldContext = struct {
     /// Adding a new anchor performs exactly one sparse back-solve.
     pub fn setAnchor(ctx: *SmoothDirectionFieldContext, vertex: SurfaceMesh.Vertex, angle_rad: f64) !void {
         const wrapped = wrapAngleRad(angle_rad);
-        if (ctx.anchor_map.get(vertex.index)) |slot| {
+        if (ctx.anchor_map.get(vertex)) |slot| {
             ctx.anchors.items[slot].angle = wrapped;
             ctx.values_dirty = true;
             return;
@@ -326,19 +326,19 @@ pub const SmoothDirectionFieldContext = struct {
         });
         errdefer _ = ctx.anchors.pop();
 
-        try ctx.anchor_map.put(ctx.allocator, vertex.index, slot);
+        try ctx.anchor_map.put(ctx.allocator, vertex, slot);
         ctx.structure_dirty = true;
         ctx.values_dirty = true;
     }
 
     /// Remove an anchor vertex without performing any sparse solves.
     pub fn removeAnchor(ctx: *SmoothDirectionFieldContext, vertex: SurfaceMesh.Vertex) void {
-        const removed = ctx.anchor_map.fetchRemove(vertex.index) orelse return;
+        const removed = ctx.anchor_map.fetchRemove(vertex) orelse return;
         const slot = removed.value;
         ctx.allocator.free(ctx.anchors.items[slot].green_fn);
         _ = ctx.anchors.swapRemove(slot);
         if (slot < ctx.anchors.items.len) {
-            ctx.anchor_map.getPtr(ctx.anchors.items[slot].vertex.index).?.* = slot;
+            ctx.anchor_map.getPtr(ctx.anchors.items[slot].vertex).?.* = slot;
         }
         ctx.structure_dirty = true;
         ctx.values_dirty = true;
