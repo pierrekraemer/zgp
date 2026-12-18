@@ -1,0 +1,30 @@
+BasedOnStyle: LLVM
+
+# Indentation (matches zig fmt's strict 4 spaces)
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+IndentCaseLabels: true
+
+# Braces (opening brace on the same line, like Zig blocks)
+BreakBeforeBraces: Attach
+AllowShortBlocksOnASingleLine: Empty
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+
+# Line wrapping (zig fmt never auto-wraps based on column count)
+ColumnLimit: 0
+
+# Spacing & Pointers
+PointerAlignment: Left
+SpaceBeforeParens: ControlStatements
+SpacesInParentheses: false
+SpacesInSquareBrackets: false
+
+# Disable alignment & sorting (zig fmt avoids vertical alignment and import sorting)
+AlignConsecutiveAssignments: None
+AlignConsecutiveDeclarations: None
+AlignTrailingComments: false
+SortIncludes: Never

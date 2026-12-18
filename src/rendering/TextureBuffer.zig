@@ -15,9 +15,7 @@ buffer_bytes: usize = 0,
 
 pub fn init() TextureBuffer {
     var t: TextureBuffer = .{};
-
     gl.GenTextures(1, (&t.texture_index)[0..1]);
-
     return t;
 }
 

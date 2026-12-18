@@ -4,6 +4,7 @@ const zgp_log = std.log.scoped(.zgp);
 
 const SurfaceMesh = @import("SurfaceMesh.zig");
 const TriangleUVs = @import("../../modules/SurfaceMeshParameterization.zig").ParameterizationData.TriangleUVs;
+
 const vec = @import("../../geometry/vec.zig");
 const Vec2f = vec.Vec2f;
 const Vec3f = vec.Vec3f;
@@ -11,6 +12,7 @@ const mat = @import("../../geometry/mat.zig");
 const Mat2f = mat.Mat2f;
 const Mat3f = mat.Mat3f;
 const Mat3d = mat.Mat3d;
+
 const eigen = @import("../../geometry/eigen.zig");
 const geometry_utils = @import("../../geometry/utils.zig");
 const IBO = @import("../../rendering/IBO.zig");
@@ -28,13 +30,13 @@ fn computeF(uv01: Vec2f, uv02: Vec2f, x0: Vec3f, x1: Vec3f, x2: Vec3f) Mat3f {
     const x02: Vec3f = vec.sub(x2, x0);
 
     const n: Vec3f = vec.normalized(vec.cross(x01, x02));
-    const X: Mat3d = .{ vec.vec3fToVec3d(x01), vec.vec3fToVec3d(x02), vec.vec3fToVec3d(n) };
-    const U: Mat3d = .{ vec.vec3fToVec3d(uv01_extended), vec.vec3fToVec3d(uv02_extended), .{ 0.0, 0.0, 1.0 } };
+    const X: Mat3d = .{ vec.cast(f64, x01), vec.cast(f64, x02), vec.cast(f64, n) };
+    const U: Mat3d = .{ vec.cast(f64, uv01_extended), vec.cast(f64, uv02_extended), .{ 0.0, 0.0, 1.0 } };
     const U_1: Mat3d = eigen.computeInverse3d(U).?;
 
     const XUU_1: Mat3d = mat.mul(X, U_1);
 
-    return mat.mat3dToMat3f(XUU_1);
+    return mat.cast(f32, XUU_1);
 }
 
 fn computeFonPatch(uvs: [3]Vec2f, positions: [3]Vec3f, order: [3]usize) Mat3f {
@@ -42,7 +44,7 @@ fn computeFonPatch(uvs: [3]Vec2f, positions: [3]Vec3f, order: [3]usize) Mat3f {
     return computeF(vec.sub(uvs[order[1]], uvs[order[0]]), vec.sub(uvs[order[2]], uvs[order[0]]), positions[order[0]], positions[order[1]], positions[order[2]]);
 }
 
-fn computePlanarDistorsion(F: Mat3d) struct { area: f64, angle: f64 } {
+fn computePlanarDistortion(F: Mat3d) struct { area: f64, angle: f64 } {
     const tangent_u = F[0];
     const tangent_v = F[1];
     const metric_uu = vec.dot(tangent_u, tangent_u);
@@ -59,13 +61,13 @@ fn computePlanarDistorsion(F: Mat3d) struct { area: f64, angle: f64 } {
     };
 }
 
-fn computeDistorsion(
+fn computeDistortion(
     id_triangle: u32,
     id_vertices_triangle: [3]u32,
     vbo_position: [*]Vec3f,
-    celldata_triangleuvs: SurfaceMesh.FaceData(TriangleUVs),
-    celldata_area_distorsion: *SurfaceMesh.FaceData(Vec3f),
-    celldata_angle_distorsion: *SurfaceMesh.FaceData(Vec3f),
+    face_triangleuvs: SurfaceMesh.FaceData(TriangleUVs),
+    face_area_distortion: *SurfaceMesh.FaceData(Vec3f),
+    face_angle_distortion: *SurfaceMesh.FaceData(Vec3f),
 ) [3]Mat3d {
     const positions: [3]Vec3f = .{
         vbo_position[id_vertices_triangle[0]],
@@ -74,59 +76,53 @@ fn computeDistorsion(
     };
 
     const face_cell: SurfaceMesh.Face = .{ .index = id_triangle };
-    const uv = celldata_triangleuvs.value(face_cell).uvs;
+    const uv = face_triangleuvs.value(face_cell).uvs;
     const F0 = computeFonPatch(uv[0], positions, .{ 0, 1, 2 });
     const F1 = computeFonPatch(uv[1], positions, .{ 1, 2, 0 });
     const F2 = computeFonPatch(uv[2], positions, .{ 2, 0, 1 });
 
-    const F0d = mat.mat3fToMat3d(F0);
-    var res = eigen.computeJacobiSVD3D(F0d);
-    var S: Mat3d = res[1];
-    var V: Mat3d = res[2];
+    const F0d = mat.cast(f64, F0);
+    var S, var V, _ = eigen.computeJacobiSVD3D(F0d);
     const Vt0 = mat.transpose(V);
     const S0 = mat.mul(V, mat.mul(S, Vt0));
-    const distorsion0 = computePlanarDistorsion(F0d);
-    const uv_area_distorsion0: f32 = @floatCast(distorsion0.area);
-    const uv_angle_distorsion0: f32 = @floatCast(distorsion0.angle);
+    const distortion0 = computePlanarDistortion(F0d);
+    const uv_area_distortion0: f32 = @floatCast(distortion0.area);
+    const uv_angle_distortion0: f32 = @floatCast(distortion0.angle);
 
-    const F1d = mat.mat3fToMat3d(F1);
-    res = eigen.computeJacobiSVD3D(F1d);
-    S = res[1];
-    V = res[2];
+    const F1d = mat.cast(f64, F1);
+    S, V, _ = eigen.computeJacobiSVD3D(F1d);
     const Vt1 = mat.transpose(V);
     const S1 = mat.mul(V, mat.mul(S, Vt1));
-    const distorsion1 = computePlanarDistorsion(F1d);
-    const uv_area_distorsion1: f32 = @floatCast(distorsion1.area);
-    const uv_angle_distorsion1: f32 = @floatCast(distorsion1.angle);
+    const distortion1 = computePlanarDistortion(F1d);
+    const uv_area_distortion1: f32 = @floatCast(distortion1.area);
+    const uv_angle_distortion1: f32 = @floatCast(distortion1.angle);
 
-    const F2d = mat.mat3fToMat3d(F2);
-    res = eigen.computeJacobiSVD3D(F2d);
-    S = res[1];
-    V = res[2];
+    const F2d = mat.cast(f64, F2);
+    S, V, _ = eigen.computeJacobiSVD3D(F2d);
     const Vt2 = mat.transpose(V);
     const S2 = mat.mul(V, mat.mul(S, Vt2));
-    const distorsion2 = computePlanarDistorsion(F2d);
-    const uv_area_distorsion2: f32 = @floatCast(distorsion2.area);
-    const uv_angle_distorsion2: f32 = @floatCast(distorsion2.angle);
+    const distortion2 = computePlanarDistortion(F2d);
+    const uv_area_distortion2: f32 = @floatCast(distortion2.area);
+    const uv_angle_distortion2: f32 = @floatCast(distortion2.angle);
 
     var result: [3]Mat3d = undefined;
     result[0] = S0;
     result[1] = S1;
     result[2] = S2;
 
-    celldata_area_distorsion.valuePtr(face_cell).* = .{ uv_area_distorsion0, uv_area_distorsion1, uv_area_distorsion2 };
-    celldata_angle_distorsion.valuePtr(face_cell).* = .{ uv_angle_distorsion0, uv_angle_distorsion1, uv_angle_distorsion2 };
+    face_area_distortion.valuePtr(face_cell).* = .{ uv_area_distortion0, uv_area_distortion1, uv_area_distortion2 };
+    face_angle_distortion.valuePtr(face_cell).* = .{ uv_angle_distortion0, uv_angle_distortion1, uv_angle_distortion2 };
 
     return result;
 }
 
-pub fn computeFaceDistorsions(
+pub fn computeFaceDistortions(
     f: SurfaceMesh.Face,
     ibo: [*]u32,
     vbo_position: []Vec3f,
     triangle_uv: SurfaceMesh.FaceData(TriangleUVs),
-    area_distorsion_celldata: *SurfaceMesh.FaceData(Vec3f),
-    angle_distorsion_celldata: *SurfaceMesh.FaceData(Vec3f),
+    area_distortion_celldata: *SurfaceMesh.FaceData(Vec3f),
+    angle_distortion_celldata: *SurfaceMesh.FaceData(Vec3f),
 ) [3]Mat2f {
     const id_face = f.index;
     const id_vertices_triangle: [3]u32 = .{
@@ -135,7 +131,7 @@ pub fn computeFaceDistorsions(
         ibo[id_face * 3 + 2],
     };
 
-    const S_d = computeDistorsion(@intCast(id_face), id_vertices_triangle, vbo_position.ptr, triangle_uv, area_distorsion_celldata, angle_distorsion_celldata);
+    const S_d = computeDistortion(@intCast(id_face), id_vertices_triangle, vbo_position.ptr, triangle_uv, area_distortion_celldata, angle_distortion_celldata);
 
     var S: [3]Mat2f = undefined;
     for (0..3) |u| {
@@ -188,11 +184,11 @@ pub fn computeCorrectedTextureUVs(
     allocator: std.mem.Allocator,
     io: std.Io,
     sm: *SurfaceMesh,
-    vertices_position_vbo: SurfaceMesh.VertexData(Vec3f),
+    vertex_position: SurfaceMesh.VertexData(Vec3f),
     ibo: *IBO,
-    celldata_triangleuvs: SurfaceMesh.FaceData(TriangleUVs),
+    face_triangleuvs: SurfaceMesh.FaceData(TriangleUVs),
 ) SurfaceMesh.FaceData([3][3]Vec2f) {
-    const array_vbo_position = vertices_position_vbo.data.storage.items;
+    const array_vbo_position = vertex_position.data.storage.items;
 
     gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo.index);
     const ptr_ibo = gl.MapBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.READ_ONLY);
@@ -203,43 +199,43 @@ pub fn computeCorrectedTextureUVs(
     };
     var corrected_uv_celldata = corrected_uv_data.@"0";
 
-    // We want to express area distorsion per face, one distorsion per patch so we use Vec3f instead of f32
-    const area_distorsion_data = sm.getOrAddData(.face, Vec3f, "uv_area_distorsion") catch |err|
+    // We want to express area distortion per face, one distortion per patch so we use Vec3f instead of f32
+    const area_distortion_data = sm.getOrAddData(.face, Vec3f, "uv_area_distortion") catch |err|
         {
-            std.debug.panic("Failed to create uv area distorsion data {}\n", .{err});
+            std.debug.panic("Failed to create uv area distortion data {}\n", .{err});
         };
-    var area_distorsion_celldata = area_distorsion_data.@"0";
+    var area_distortion_celldata = area_distortion_data.@"0";
 
-    // We want to express angle distorsion per face, one distorsion per patch so we use Vec3f instead of f32
-    const angle_distorsion_data = sm.getOrAddData(.face, Vec3f, "uv_angle_distorsion") catch |err|
+    // We want to express angle distortion per face, one distortion per patch so we use Vec3f instead of f32
+    const angle_distortion_data = sm.getOrAddData(.face, Vec3f, "uv_angle_distortion") catch |err|
         {
-            std.debug.panic("Failed to create uv angle distorsion data {}\n", .{err});
+            std.debug.panic("Failed to create uv angle distortion data {}\n", .{err});
         };
-    var angle_distorsion_celldata = angle_distorsion_data.@"0";
+    var angle_distortion_celldata = angle_distortion_data.@"0";
 
-    const face_distorsions = allocator.alloc([3]Mat2f, celldata_triangleuvs.data.storage.items.len) catch unreachable;
-    defer allocator.free(face_distorsions);
-    const face_areas = allocator.alloc(f32, celldata_triangleuvs.data.storage.items.len) catch unreachable;
+    const face_distortions = allocator.alloc([3]Mat2f, face_triangleuvs.data.storage.items.len) catch unreachable;
+    defer allocator.free(face_distortions);
+    const face_areas = allocator.alloc(f32, face_triangleuvs.data.storage.items.len) catch unreachable;
     defer allocator.free(face_areas);
 
     const t = std.Io.Timestamp.now(io, .real);
-    const ComputeFaceDistorsionTask = struct {
+    const ComputeFaceDistortionTask = struct {
         ibo: [*]u32,
         vbo_position: []Vec3f,
         triangle_uv: SurfaceMesh.FaceData(TriangleUVs),
-        face_distorsions: [][3]Mat2f,
+        face_distortions: [][3]Mat2f,
         face_areas: []f32,
-        area_distorsion_celldata: *SurfaceMesh.FaceData(Vec3f),
-        angle_distorsion_celldata: *SurfaceMesh.FaceData(Vec3f),
+        area_distortion_celldata: *SurfaceMesh.FaceData(Vec3f),
+        angle_distortion_celldata: *SurfaceMesh.FaceData(Vec3f),
 
         pub fn run(task: *@This(), face: SurfaceMesh.Face) void {
-            task.face_distorsions[face.index] = computeFaceDistorsions(
+            task.face_distortions[face.index] = computeFaceDistortions(
                 face,
                 task.ibo,
                 task.vbo_position,
                 task.triangle_uv,
-                task.area_distorsion_celldata,
-                task.angle_distorsion_celldata,
+                task.area_distortion_celldata,
+                task.angle_distortion_celldata,
             );
             const positions: [3]Vec3f = .{
                 task.vbo_position[task.ibo[face.index * 3]],
@@ -251,14 +247,14 @@ pub fn computeCorrectedTextureUVs(
     };
 
     const face_task_runner = SurfaceMesh.ParallelFaceTaskRunner.init(sm) catch unreachable;
-    face_task_runner.run(ComputeFaceDistorsionTask{
+    face_task_runner.run(ComputeFaceDistortionTask{
         .ibo = array_ibo,
         .vbo_position = array_vbo_position,
-        .triangle_uv = celldata_triangleuvs,
-        .face_distorsions = face_distorsions,
+        .triangle_uv = face_triangleuvs,
+        .face_distortions = face_distortions,
         .face_areas = face_areas,
-        .area_distorsion_celldata = &area_distorsion_celldata,
-        .angle_distorsion_celldata = &angle_distorsion_celldata,
+        .area_distortion_celldata = &area_distortion_celldata,
+        .angle_distortion_celldata = &angle_distortion_celldata,
     }) catch unreachable;
 
     var variable_indices: std.AutoHashMapUnmanaged(u64, u32) = .empty;
@@ -267,7 +263,7 @@ pub fn computeCorrectedTextureUVs(
     defer original_uvs.deinit(allocator);
     var face_it = sm.faceIterator();
     while (face_it.next()) |face| {
-        const face_uvs = celldata_triangleuvs.value(face);
+        const face_uvs = face_triangleuvs.value(face);
         for (0..3) |patch| {
             const sample_id = face_uvs.samples[patch];
 
@@ -291,7 +287,7 @@ pub fn computeCorrectedTextureUVs(
     face_it = sm.faceIterator();
     while (face_it.next()) |face| {
         if (face_areas[face.index] <= 0) continue;
-        const face_uvs = celldata_triangleuvs.value(face);
+        const face_uvs = face_triangleuvs.value(face);
         for (0..3) |patch| {
             const sample_id = face_uvs.samples[patch];
             if (sample_id == std.math.maxInt(u32)) continue;
@@ -354,7 +350,7 @@ pub fn computeCorrectedTextureUVs(
         triplets.ensureTotalCapacity(allocator, triplet_capacity) catch unreachable;
         face_it = sm.faceIterator();
         while (face_it.next()) |face| {
-            const face_uvs = celldata_triangleuvs.value(face);
+            const face_uvs = face_triangleuvs.value(face);
             const area = face_areas[face.index];
             if (area <= 0) continue;
 
@@ -362,7 +358,7 @@ pub fn computeCorrectedTextureUVs(
                 const sample_id = face_uvs.samples[patch];
                 if (sample_id == std.math.maxInt(u32)) continue;
 
-                const distortion = face_distorsions[face.index][patch];
+                const distortion = face_distortions[face.index][patch];
                 const variables = [3]u32{
                     variable_indices.get(uvVariableKey(sample_id, array_ibo[face.index * 3])).?,
                     variable_indices.get(uvVariableKey(sample_id, array_ibo[face.index * 3 + 1])).?,
@@ -433,7 +429,7 @@ pub fn computeCorrectedTextureUVs(
 
     face_it = sm.faceIterator();
     while (face_it.next()) |face| {
-        const face_uvs = celldata_triangleuvs.value(face);
+        const face_uvs = face_triangleuvs.value(face);
         var corrected_uvs = face_uvs.uvs;
         for (0..3) |patch| {
             const sample_id = face_uvs.samples[patch];

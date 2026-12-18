@@ -43,6 +43,7 @@ const VectorPerVertexRenderer = @import("modules/VectorPerVertexRenderer.zig");
 const SurfaceMeshDistance = @import("modules/SurfaceMeshDistance.zig");
 const SurfaceMeshCurvature = @import("modules/SurfaceMeshCurvature.zig");
 const SurfaceMeshFiltering = @import("modules/SurfaceMeshFiltering.zig");
+const SurfaceMeshScalarField = @import("modules/SurfaceMeshScalarField.zig");
 const SurfaceMeshDirectionField = @import("modules/SurfaceMeshDirectionField.zig");
 const SurfaceMeshSelection = @import("modules/SurfaceMeshSelection.zig");
 const SurfaceMeshDeformation = @import("modules/SurfaceMeshDeformation.zig");
@@ -52,7 +53,6 @@ const SurfaceMeshParameterization = @import("modules/SurfaceMeshParameterization
 const SurfaceMeshMedialAxis = @import("modules/SurfaceMeshMedialAxis.zig");
 const PointCloudMedialAxis = @import("modules/PointCloudMedialAxis.zig");
 const SurfaceMeshProceduralTexturing = @import("modules/SurfaceMeshProceduralTexturing.zig");
-const FieldGenerator = @import("modules/FieldsGenerator.zig");
 const geometry_utils = @import("geometry/utils.zig");
 const vec = @import("geometry/vec.zig");
 const Vec3f = vec.Vec3f;
@@ -81,6 +81,7 @@ vector_per_vertex_renderer: VectorPerVertexRenderer = .{},
 surface_mesh_distance: SurfaceMeshDistance = .{},
 surface_mesh_curvature: SurfaceMeshCurvature = .{},
 surface_mesh_filtering: SurfaceMeshFiltering = .{},
+surface_mesh_scalar_field: SurfaceMeshScalarField = .{},
 surface_mesh_direction_field: SurfaceMeshDirectionField = .{},
 surface_mesh_selection: SurfaceMeshSelection = .{},
 surface_mesh_deformation: SurfaceMeshDeformation = .{},
@@ -90,7 +91,6 @@ surface_mesh_parameterization: SurfaceMeshParameterization = .{},
 surface_mesh_medial_axis: SurfaceMeshMedialAxis = .{},
 point_cloud_medial_axis: PointCloudMedialAxis = .{},
 surface_mesh_procedural_texturing: SurfaceMeshProceduralTexturing = .{},
-fields_generator: FieldGenerator = .{},
 
 // array of type-erased modules
 modules: std.ArrayList(*Module) = .empty,
@@ -125,6 +125,7 @@ pub fn wireUp(app_ctx: *AppContext) !void {
     try app_ctx.surface_mesh_distance.init(app_ctx);
     try app_ctx.surface_mesh_curvature.init(app_ctx);
     try app_ctx.surface_mesh_filtering.init(app_ctx);
+    try app_ctx.surface_mesh_scalar_field.init(app_ctx);
     try app_ctx.surface_mesh_direction_field.init(app_ctx);
     try app_ctx.surface_mesh_selection.init(app_ctx);
     try app_ctx.surface_mesh_deformation.init(app_ctx);
@@ -133,8 +134,7 @@ pub fn wireUp(app_ctx: *AppContext) !void {
     try app_ctx.surface_mesh_parameterization.init(app_ctx);
     try app_ctx.surface_mesh_medial_axis.init(app_ctx);
     try app_ctx.point_cloud_medial_axis.init(app_ctx);
-    try app_ctx.surface_mesh_procedural_texturing.init(app_ctx, &app_ctx.surface_mesh_parameterization);
-    try app_ctx.fields_generator.init(app_ctx);
+    try app_ctx.surface_mesh_procedural_texturing.init(app_ctx);
 
     // store generic modules in the modules array
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.point_cloud_std_datas.module);
@@ -147,6 +147,7 @@ pub fn wireUp(app_ctx: *AppContext) !void {
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_distance.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_curvature.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_filtering.module);
+    try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_scalar_field.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_direction_field.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_selection.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_deformation.module);
@@ -156,7 +157,6 @@ pub fn wireUp(app_ctx: *AppContext) !void {
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_medial_axis.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.point_cloud_medial_axis.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_procedural_texturing.module);
-    try app_ctx.modules.append(app_ctx.allocator, &app_ctx.fields_generator.module);
 
     app_ctx.point_cloud_store.selected_model = &app_ctx.selected_model;
     app_ctx.surface_mesh_store.selected_model = &app_ctx.selected_model;
@@ -178,6 +178,7 @@ pub fn deinit(app_ctx: *AppContext) void {
     app_ctx.surface_mesh_distance.deinit();
     app_ctx.surface_mesh_curvature.deinit();
     app_ctx.surface_mesh_filtering.deinit();
+    app_ctx.surface_mesh_scalar_field.deinit();
     app_ctx.surface_mesh_direction_field.deinit();
     app_ctx.surface_mesh_selection.deinit();
     app_ctx.surface_mesh_deformation.deinit();
@@ -187,7 +188,6 @@ pub fn deinit(app_ctx: *AppContext) void {
     app_ctx.surface_mesh_medial_axis.deinit();
     app_ctx.point_cloud_medial_axis.deinit();
     app_ctx.surface_mesh_procedural_texturing.deinit();
-    app_ctx.fields_generator.deinit();
 
     app_ctx.modules.deinit(app_ctx.allocator);
 
@@ -199,6 +199,8 @@ pub fn deinit(app_ctx: *AppContext) void {
 
     app_ctx.view.deinit();
     app_ctx.window.deinit();
+
+    imgui.deinit();
 }
 
 pub fn readArgs(app_ctx: *AppContext, args: CLIArgs) !void {

@@ -19,6 +19,11 @@ const invalid_index = @import("../utils/data.zig").invalid_index;
 const vec = @import("../geometry/vec.zig");
 const Vec3f = vec.Vec3f;
 const Vec2f = vec.Vec2f;
+const mat = @import("../geometry/mat.zig");
+const Mat3f = mat.Mat3f;
+const Mat3d = mat.Mat3d;
+const Mat4f = mat.Mat4f;
+
 const bvh = @import("../geometry/bvh.zig");
 const geometry_utils = @import("../geometry/utils.zig");
 const SurfaceMeshStdData = @import("../models/SurfaceMeshStore.zig").SurfaceMeshStdData;
@@ -28,7 +33,7 @@ const distance = @import("../models/surface/distance.zig");
 const intrinsic_triangulation = @import("../models/surface/intrinsic_triangulation.zig");
 const selection = @import("../models/surface/selection.zig");
 const IBO = @import("../rendering/IBO.zig");
-const mat = @import("../geometry/mat.zig");
+
 const eigen = @import("../geometry/eigen.zig");
 const PointSphere = @import("../rendering/shaders/point_sphere/PointSphere.zig");
 const color = @import("../utils/color.zig");
@@ -2274,7 +2279,7 @@ pub const ParameterizationData = struct {
         total: f64 = 0,
     };
 
-    fn patchDistortion(F: mat.Mat3d) Distortion {
+    fn patchDistortion(F: Mat3d) Distortion {
         // tr(F Fᵀ) is the sum of the squared column lengths.
         const trace = vec.dot(F[0], F[0]) + vec.dot(F[1], F[1]) + vec.dot(F[2], F[2]);
         const det = vec.dot(F[0], vec.cross(F[1], F[2]));
@@ -2309,7 +2314,7 @@ pub const ParameterizationData = struct {
             const edge_01 = vec.sub(positions[1], positions[0]);
             const edge_02 = vec.sub(positions[2], positions[0]);
             const normal = vec.normalized(vec.cross(edge_01, edge_02));
-            const X = mat.mat3fToMat3d(.{ edge_01, edge_02, normal });
+            const X = mat.cast(f64, Mat3f{ edge_01, edge_02, normal });
 
             var closest_distortion: Distortion = .{};
             var closest_distance_sq = std.math.inf(f32);
@@ -2329,10 +2334,10 @@ pub const ParameterizationData = struct {
                 const uv_edge_01 = vec.sub(extended_uvs[1], extended_uvs[0]);
                 const uv_edge_02 = vec.sub(extended_uvs[2], extended_uvs[0]);
                 const uv_normal: Vec3f = .{ 0.0, 0.0, 1.0 };
-                const U: mat.Mat3f = .{ uv_edge_01, uv_edge_02, uv_normal };
+                const U: Mat3f = .{ uv_edge_01, uv_edge_02, uv_normal };
 
                 // Eq. (4): F maps the extended UV basis to the geometric basis.
-                const U_inv = eigen.computeInverse3d(mat.mat3fToMat3d(U)) orelse continue;
+                const U_inv = eigen.computeInverse3d(mat.cast(f64, U)) orelse continue;
                 const F = mat.mul(X, U_inv);
                 closest_distance_sq = distance_sq;
                 closest_distortion = patchDistortion(F);
@@ -2570,7 +2575,7 @@ fn updateSelectedSampleIbo(smp: *SurfaceMeshParameterization, sm: *SurfaceMesh, 
     }
 }
 
-pub fn draw(m: *Module, view_matrix: mat.Mat4f, projection_matrix: mat.Mat4f) void {
+pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
     const smp: *SurfaceMeshParameterization = @alignCast(@fieldParentPtr("module", m));
     // only draw selection for the currently selected SurfaceMesh & CellSet
     if (smp.app_ctx.selected_model.modelType() != .surface_mesh) return;

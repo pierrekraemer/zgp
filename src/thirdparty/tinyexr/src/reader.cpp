@@ -5,19 +5,14 @@
 #define TINYEXR_IMPLEMENTATION
 #include "tinyexr.h"
 
-extern "C"
-{
-    void loadExr(const char *filename, int *width, int *height, float **data){
-        const char *err = NULL;
-        
-        int ret = LoadEXR(data, width, height, filename, &err);
-        if (ret != TINYEXR_SUCCESS)
-        {
-            fprintf(stderr, "ERR: %s\n", err);
-            FreeEXRErrorMessage(err);
-            return;
-        }
-               
-        
+extern "C" {
+void loadExr(const char* filename, int* width, int* height, float** data) {
+    const char* err = NULL;
+    int ret = LoadEXR(data, width, height, filename, &err);
+    if (ret != TINYEXR_SUCCESS) {
+        fprintf(stderr, "ERR: %s\n", err);
+        FreeEXRErrorMessage(err);
+        return;
     }
+}
 }

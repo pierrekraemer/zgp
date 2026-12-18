@@ -1,12 +1,11 @@
 const SurfaceMeshProceduralTexturing = @This();
-const zgp_log = std.log.scoped(.zgp);
 
 const std = @import("std");
 const gl = @import("gl");
 const assert = std.debug.assert;
 
 const imgui_utils = @import("../ui/imgui.zig");
-// const zgp_log = std.log.scoped(.zgp);
+const zgp_log = std.log.scoped(.zgp);
 
 const c = @import("c");
 
@@ -18,8 +17,8 @@ const DataGen = @import("../utils/data.zig").DataGen;
 
 const ProceduralTexturing = @import("../rendering/shaders/procedural_texturing/ProceduralTexturing.zig");
 const TextureData = @import("../rendering/shaders/procedural_texturing/ProceduralTexturing.zig").TextureData;
+const VBO = @import("../rendering/VBO.zig");
 const Texture2D = @import("../rendering/Texture2D.zig");
-const Shader = @import("../rendering/Shader.zig");
 
 const vec = @import("../geometry/vec.zig");
 const Vec2f = vec.Vec2f;
@@ -28,12 +27,12 @@ const Vec3d = vec.Vec3d;
 const mat = @import("../geometry/mat.zig");
 const Mat3f = mat.Mat3f;
 const Mat4f = mat.Mat4f;
-const VBO = @import("../rendering/VBO.zig");
-const TextureBuffer = @import("../rendering/TextureBuffer.zig");
+
 const SurfaceMeshParameterization = @import("SurfaceMeshParameterization.zig");
 const ParameterizationData = @import("SurfaceMeshParameterization.zig").ParameterizationData;
 const TriangleUVs = @import("SurfaceMeshParameterization.zig").ParameterizationData.TriangleUVs;
-const textureDistorsions = @import("../models/surface/textureDistorsions.zig");
+const texture_distortions = @import("../models/surface/texture_distortions.zig");
+
 const VS_SIZE = 4096;
 const FS_SIZE = 32768;
 const EXEMPLAR_TEXTURE_PATH_SIZE = 128;
@@ -205,7 +204,6 @@ fn drawShortestSampleEdgePath(
 }
 
 app_ctx: *AppContext = undefined,
-surface_mesh_parameterization: *SurfaceMeshParameterization = undefined,
 module: Module = .{
     .name = "Surface Mesh Procedural Texturing",
     .supported_models = .{ .surface_mesh = true },
@@ -224,9 +222,8 @@ module: Module = .{
 surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, TnBData) = .empty,
 
 /// Modules are default-constructed in AppContext init function, and then initialized in AppContext wireUp function.
-pub fn init(smpt: *SurfaceMeshProceduralTexturing, app_ctx: *AppContext, surface_mesh_parameterization: *SurfaceMeshParameterization) !void {
+pub fn init(smpt: *SurfaceMeshProceduralTexturing, app_ctx: *AppContext) !void {
     smpt.app_ctx = app_ctx;
-    smpt.surface_mesh_parameterization = surface_mesh_parameterization;
     try app_ctx.surface_mesh_store.addListener(&smpt.module);
 }
 
@@ -236,7 +233,6 @@ pub fn deinit(smpt: *SurfaceMeshProceduralTexturing) void {
         var d = entry.value_ptr.*;
         d.deinit();
     }
-
     smpt.surface_meshes_data.deinit(smpt.app_ctx.allocator);
     smpt.app_ctx.surface_mesh_store.removeListener(&smpt.module);
 }
@@ -318,7 +314,7 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
     smpt.surface_meshes_data.put(smpt.app_ctx.allocator, surface_mesh, .{
         .surface_mesh = surface_mesh,
-        .parameterization_data = smpt.surface_mesh_parameterization.surfaceMeshParameterizationData(surface_mesh),
+        .parameterization_data = smpt.app_ctx.surface_mesh_parameterization.surfaceMeshParameterizationData(surface_mesh),
     }) catch |err| {
         std.debug.print("Failed to store TnBData for new SurfaceMesh: {}\n", .{err});
         return;
@@ -372,14 +368,15 @@ pub fn initializeData(smpt: *SurfaceMeshProceduralTexturing, sm: *SurfaceMesh) !
 }
 
 pub fn initializeTexture(smpt: *SurfaceMeshProceduralTexturing, sm: *SurfaceMesh) !void {
-    const tnb_data = smpt.surface_meshes_data.getPtr(sm).?;
     const t = std.Io.Timestamp.now(smpt.app_ctx.io, .real);
+
+    const tnb_data = smpt.surface_meshes_data.getPtr(sm).?;
     tnb_data.procedural_texturing_parameters.blending_mode = BlendingMode.LINEAR;
     var path_buffer: [128]u8 = undefined;
     const path_str = std.mem.sliceTo(&tnb_data.exemplar_texture_path, 0);
 
     var texData: TextureData = undefined;
-    const p = &[_]Texture2D.Parameter{
+    const p = [_]Texture2D.Parameter{
         .{ .name = gl.TEXTURE_WRAP_S, .value = gl.REPEAT },
         .{ .name = gl.TEXTURE_WRAP_T, .value = gl.REPEAT },
         .{ .name = gl.TEXTURE_MIN_FILTER, .value = gl.NEAREST_MIPMAP_LINEAR },
@@ -388,39 +385,40 @@ pub fn initializeTexture(smpt: *SurfaceMeshProceduralTexturing, sm: *SurfaceMesh
 
     var path = std.fmt.bufPrintSentinel(&path_buffer, "src/utils/textures/{s}.png", .{path_str}, 0) catch return error.TexturePathTooLong;
 
-    var tex_exemplar = Texture2D.loadFromFile(path, p, smpt.app_ctx.allocator);
+    var tex_exemplar = Texture2D.initFromFile(path, &p, smpt.app_ctx.allocator);
     if (tex_exemplar == null) {
         path = std.fmt.bufPrintSentinel(&path_buffer, "src/utils/textures/{s}.exr", .{path_str}, 0) catch return error.TexturePathTooLong;
-        tex_exemplar = Texture2D.loadFromFile(path, p, smpt.app_ctx.allocator);
+        tex_exemplar = Texture2D.initFromFile(path, &p, smpt.app_ctx.allocator);
     }
     if (tex_exemplar) |exemplar| {
         tnb_data.texture_initialized = true;
         texData.exemplar_texture = exemplar;
         path = std.fmt.bufPrintSentinel(&path_buffer, "src/utils/textures/{s}_p.png", .{path_str}, 0) catch return error.TexturePathTooLong;
-        texData.exemplar_texture_priority = Texture2D.loadFromFile(path, p, smpt.app_ctx.allocator);
+        texData.exemplar_texture_priority = Texture2D.initFromFile(path, &p, smpt.app_ctx.allocator);
         if (texData.exemplar_texture_priority == null) {
             path = std.fmt.bufPrintSentinel(&path_buffer, "src/utils/textures/{s}_p.exr", .{path_str}, 0) catch return error.TexturePathTooLong;
-            texData.exemplar_texture_priority = Texture2D.loadFromFile(path, p, smpt.app_ctx.allocator);
+            texData.exemplar_texture_priority = Texture2D.initFromFile(path, &p, smpt.app_ctx.allocator);
         }
         path = std.fmt.bufPrintSentinel(&path_buffer, "src/utils/textures/{s}_n.png", .{path_str}, 0) catch return error.TexturePathTooLong;
-        texData.exemplar_texture_normal = Texture2D.loadFromFile(path, p, smpt.app_ctx.allocator);
+        texData.exemplar_texture_normal = Texture2D.initFromFile(path, &p, smpt.app_ctx.allocator);
         if (texData.exemplar_texture_normal == null) {
             path = std.fmt.bufPrintSentinel(&path_buffer, "src/utils/textures/{s}_n.exr", .{path_str}, 0) catch return error.TexturePathTooLong;
-            texData.exemplar_texture_normal = Texture2D.loadFromFile(path, p, smpt.app_ctx.allocator);
+            texData.exemplar_texture_normal = Texture2D.initFromFile(path, &p, smpt.app_ctx.allocator);
         }
 
         path = std.fmt.bufPrintSentinel(&path_buffer, "src/utils/textures/{s}_r.png", .{path_str}, 0) catch return error.TexturePathTooLong;
-        texData.exemplar_texture_roughness = Texture2D.loadFromFile(path, p, smpt.app_ctx.allocator);
+        texData.exemplar_texture_roughness = Texture2D.initFromFile(path, &p, smpt.app_ctx.allocator);
         if (texData.exemplar_texture_roughness == null) {
             path = std.fmt.bufPrintSentinel(&path_buffer, "src/utils/textures/{s}_r.exr", .{path_str}, 0) catch return error.TexturePathTooLong;
             std.log.debug("{s}\n", .{path});
-            texData.exemplar_texture_roughness = Texture2D.loadFromFile(path, p, smpt.app_ctx.allocator);
+            texData.exemplar_texture_roughness = Texture2D.initFromFile(path, &p, smpt.app_ctx.allocator);
         }
         tnb_data.procedural_texturing_parameters.textureData = texData;
         smpt.app_ctx.view.requestRedraw();
     } else {
         return error.ExemplarTextureMissing;
     }
+
     const elapsed: f64 = @floatFromInt(std.Io.Timestamp.untilNow(t, smpt.app_ctx.io, .real).nanoseconds);
     zgp_log.info("Texture initialized in {d:.3}ms", .{elapsed / std.time.ns_per_ms});
 }
@@ -485,7 +483,7 @@ pub fn rightPanel(m: *Module) void {
             if (tnb_data.procedural_texturing_parameters.compensate_distorsions) {
                 // Solve for continuous per-patch UVs once when enabling compensation, then upload them for rendering.
                 var ibo = smpt.app_ctx.surface_mesh_store.primitiveIBO(sm, .triangles);
-                const corrected_uvs = textureDistorsions.computeCorrectedTextureUVs(smpt.app_ctx.allocator, smpt.app_ctx.io, sm, info.std_datas.vertex_position.?, &ibo, tnb_data.parameterization_data.triangle_uvs);
+                const corrected_uvs = texture_distortions.computeCorrectedTextureUVs(smpt.app_ctx.allocator, smpt.app_ctx.io, sm, info.std_datas.vertex_position.?, &ibo, tnb_data.parameterization_data.triangle_uvs);
                 tnb_data.procedural_texturing_parameters.corrected_uvs_vbo = smpt.app_ctx.surface_mesh_store.dataVBO(corrected_uvs.gen());
                 smpt.app_ctx.surface_mesh_store.syncDataVBO(.face, [3][3]Vec2f, corrected_uvs);
             }

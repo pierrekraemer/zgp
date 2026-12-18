@@ -6,6 +6,7 @@ const invalid_index = @import("../../utils/data.zig").invalid_index;
 
 const vec = @import("../../geometry/vec.zig");
 const Vec3f = vec.Vec3f;
+
 const eigen = @import("../../geometry/eigen.zig");
 const SparseMatrix = eigen.SparseMatrix;
 const FactorizedSparseMatrix = eigen.FactorizedSparseMatrix;

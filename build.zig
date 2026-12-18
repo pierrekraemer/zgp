@@ -130,28 +130,8 @@ pub fn build(b: *std.Build) void {
     addIncludePathsToTranslateC(&translator, cimgui_lib);
     c_mod.linkLibrary(cimgui_lib);
 
-    // BUILD EXE
-
-    const exe = b.addExecutable(.{
-        .name = "zgp",
-        .root_module = exe_mod,
-    });
-    // exe.lto = lto;
-    exe.root_module.addIncludePath(b.path("src"));
-
-    // NSIGHT
-
-    // Nsight Graphics rejects the ELF layout of the self-hosted linker output ("invalid elf") and never injects its capture library.
-    // Running it through the system strip rewrites a standard layout that Nsight accepts.
-    const nsight_strip = b.addSystemCommand(&.{ "strip", "--strip-debug" });
-    nsight_strip.addArtifactArg(exe);
-    nsight_strip.addArg("-o");
-    const nsight_exe = nsight_strip.addOutputFileArg("zgp-nsight");
-
-    const nsight_step = b.step("nsight", "Build zgp-nsight, a copy of the app that Nsight Graphics can inject into");
-    nsight_step.dependOn(&b.addInstallBinFile(nsight_exe, "zgp-nsight").step);
-
     // TINYEXR
+
     const tinyexr_dep = b.dependency("tinyexr", .{
         .target = target,
         .optimize = optimize,
@@ -161,32 +141,30 @@ pub fn build(b: *std.Build) void {
     addIncludePathsToTranslateC(&translator, tinyexr_lib);
     c_mod.linkLibrary(tinyexr_lib);
 
+    // ZSTBI
+
     const zstbi_dep = b.dependency("zstbi", .{
         .target = target,
         .optimize = optimize,
     });
-
     exe_mod.addImport("zstbi", zstbi_dep.module("root"));
+
+    // BUILD EXE
+
+    const exe = b.addExecutable(.{
+        .name = "zgp",
+        .root_module = exe_mod,
+    });
+    // exe.lto = lto;
+    exe.root_module.addIncludePath(b.path("src"));
 
     b.installArtifact(exe);
 
-    const textured_mod = b.createModule(.{
-        .root_source_file = b.path("src/textured.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    textured_mod.addImport("c", c_mod);
-    textured_mod.addImport("gl", gl_bindings);
-    textured_mod.addImport("zstbi", zstbi_dep.module("root"));
-    const textured = b.addInstallArtifact(b.addExecutable(.{ .name = "zgp-textured", .root_module = textured_mod }), .{});
-    b.getInstallStep().dependOn(&textured.step);
-    const textured_step = b.step("textured", "Build the automatic textured mesh viewer");
-    textured_step.dependOn(&textured.step);
+    // FONTS
 
     for ([_][]const u8{ "DroidSans.ttf", "fa-regular-400.ttf", "fa-solid-900.ttf" }) |font| {
         const install_font = b.addInstallFile(b.path(b.fmt("src/ui/{s}", .{font})), b.fmt("share/zgp/fonts/{s}", .{font}));
         b.getInstallStep().dependOn(&install_font.step);
-        textured_step.dependOn(&install_font.step);
     }
 
     // RUN CMD
