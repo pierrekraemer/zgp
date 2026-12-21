@@ -31,7 +31,7 @@ const Mat4f = mat.Mat4f;
 
 const SurfaceMeshParameterization = @import("SurfaceMeshParameterization.zig");
 const ParameterizationData = @import("SurfaceMeshParameterization.zig").ParameterizationData;
-const TriangleUVs = @import("SurfaceMeshParameterization.zig").ParameterizationData.TriangleUVs;
+const TriangleUVs = @import("../models/surface/parameterization.zig").TriangleUVs;
 const texture_distortions = @import("../models/surface/texture_distortions.zig");
 
 const VS_SIZE = 4096;
@@ -57,6 +57,7 @@ const TnBData = struct {
     surface_mesh: *SurfaceMesh,
     parameterization_data: *ParameterizationData,
     procedural_texturing_parameters: ProceduralTexturing.Parameters = undefined,
+    corrected_uvs: ?SurfaceMesh.FaceData([3][3]Vec2f) = null,
     scaling_fieldData: ?SurfaceMesh.VertexData(f32) = null,
     rotation_fieldData: ?SurfaceMesh.VertexData(Vec3f) = null,
     sample_scaling: ?PointCloud.PointData(f32) = null,
@@ -95,16 +96,16 @@ fn patchUvAtSurfaceVertex(pd: *ParameterizationData, patch_sample: u32, vertex: 
         if (pd.surface_mesh.isBoundaryDart(dart)) continue;
 
         const face = pd.surface_mesh.face(dart);
-        const triangle_dart = pd.triangle_dart.value(face);
+        const face_dart = pd.surface_mesh.dart(face);
         const triangle_uvs = pd.triangle_uvs.value(face);
         const patch_slot = for (triangle_uvs.samples, 0..) |registered_sample, slot| {
             if (registered_sample == patch_sample) break slot;
         } else continue;
 
         const triangle_vertices = [3]SurfaceMesh.Vertex{
-            pd.surface_mesh.vertex(triangle_dart),
-            pd.surface_mesh.vertex(pd.surface_mesh.phi1(triangle_dart)),
-            pd.surface_mesh.vertex(pd.surface_mesh.phi_1(triangle_dart)),
+            pd.surface_mesh.vertex(face_dart),
+            pd.surface_mesh.vertex(pd.surface_mesh.phi1(face_dart)),
+            pd.surface_mesh.vertex(pd.surface_mesh.phi_1(face_dart)),
         };
         for (triangle_vertices, 0..) |triangle_vertex, corner| {
             if (triangle_vertex.index == vertex.index) {
@@ -247,6 +248,11 @@ pub fn surfaceMeshStdDataChanged(
                 const position_vbo: VBO = smpt.app_ctx.surface_mesh_store.dataVBO(vertex_position.gen());
                 p.procedural_texturing_parameters.vertices_position_vbo = position_vbo;
                 p.procedural_texturing_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
+                if (p.parameterization_data.uv_computed and p.procedural_texturing_parameters.compensate_distorsions) {
+                    smpt.updateCorrectedUVs(surface_mesh, p) catch |err| {
+                        zgp_log.err("Failed to recompute corrected texture UVs: {}", .{err});
+                    };
+                }
             } else {
                 p.procedural_texturing_parameters.vertices_position_vbo = null;
                 p.procedural_texturing_parameters.unsetVertexAttribArray(.position);
@@ -356,6 +362,34 @@ fn syncSampleRefDirections(
     smpt.app_ctx.point_cloud_store.pointCloudDataUpdated(samples, Vec3f, sample_ref_direction);
 }
 
+fn updateCorrectedUVs(smpt: *SurfaceMeshProceduralTexturing, sm: *SurfaceMesh, tnb_data: *TnBData) !void {
+    const pd = tnb_data.parameterization_data;
+    if (!pd.uv_computed) return;
+    const vertex_position = smpt.app_ctx.surface_mesh_store.surfaceMeshInfo(sm).std_datas.vertex_position orelse return error.MissingVertexPosition;
+
+    var corrected_uvs = tnb_data.corrected_uvs orelse blk: {
+        const data, _ = try sm.getOrAddData(.face, [3][3]Vec2f, "corrected_texture_uvs");
+        tnb_data.corrected_uvs = data;
+        break :blk data;
+    };
+
+    const t = std.Io.Timestamp.now(smpt.app_ctx.io, .real);
+    try texture_distortions.computeCorrectedTextureUVs(
+        smpt.app_ctx.allocator,
+        sm,
+        vertex_position,
+        pd.triangle_uvs,
+        &corrected_uvs,
+        null,
+        null,
+    );
+    const elapsed: f64 = @floatFromInt(std.Io.Timestamp.untilNow(t, smpt.app_ctx.io, .real).nanoseconds);
+    zgp_log.info("Continuous texture UVs computed in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
+
+    smpt.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .face, [3][3]Vec2f, corrected_uvs);
+    tnb_data.procedural_texturing_parameters.corrected_uvs_vbo = smpt.app_ctx.surface_mesh_store.dataVBO(corrected_uvs.gen());
+}
+
 /// Part of the Module interface.
 /// Update the SurfaceMeshRendererParameters when the data of the SurfaceMesh is updated.
 pub fn surfaceMeshDataUpdated(
@@ -374,6 +408,11 @@ pub fn surfaceMeshDataUpdated(
         smpt.syncSampleRefDirections(surface_mesh, tnb_data);
         smpt.syncSampleFieldData(pd, f32, tnb_data.sample_scaling, tnb_data.scaling_fieldData);
         smpt.syncSampleFieldData(pd, Vec3f, tnb_data.sample_rotation, tnb_data.rotation_fieldData);
+        if (tnb_data.procedural_texturing_parameters.compensate_distorsions) {
+            smpt.updateCorrectedUVs(surface_mesh, tnb_data) catch |err| {
+                zgp_log.err("Failed to recompute corrected texture UVs: {}", .{err});
+            };
+        }
         return;
     }
     if (cell_type != .vertex) return;
@@ -389,6 +428,13 @@ pub fn surfaceMeshDataUpdated(
         }
     }
     const sm_info = smpt.app_ctx.surface_mesh_store.surfaceMeshInfo(surface_mesh);
+    if (sm_info.std_datas.vertex_position) |vp| {
+        if (vp.gen() == data_gen and pd.uv_computed and tnb_data.procedural_texturing_parameters.compensate_distorsions) {
+            smpt.updateCorrectedUVs(surface_mesh, tnb_data) catch |err| {
+                zgp_log.err("Failed to recompute corrected texture UVs: {}", .{err});
+            };
+        }
+    }
     if (sm_info.std_datas.vertex_tangent_basis) |tb| {
         if (tb.gen() == data_gen) {
             smpt.syncSampleRefDirections(surface_mesh, tnb_data);
@@ -566,11 +612,10 @@ pub fn rightPanel(m: *Module) void {
         c.ImGui_PushID("Compensate texture distorsions");
         if (c.ImGui_Checkbox("", &tnb_data.procedural_texturing_parameters.compensate_distorsions)) {
             if (tnb_data.procedural_texturing_parameters.compensate_distorsions) {
-                // Solve for continuous per-patch UVs once when enabling compensation, then upload them for rendering.
-                var ibo = smpt.app_ctx.surface_mesh_store.primitiveIBO(sm, .triangles);
-                const corrected_uvs = texture_distortions.computeCorrectedTextureUVs(smpt.app_ctx.allocator, smpt.app_ctx.io, sm, info.std_datas.vertex_position.?, &ibo, tnb_data.parameterization_data.triangle_uvs);
-                tnb_data.procedural_texturing_parameters.corrected_uvs_vbo = smpt.app_ctx.surface_mesh_store.dataVBO(corrected_uvs.gen());
-                smpt.app_ctx.surface_mesh_store.syncDataVBO(.face, [3][3]Vec2f, corrected_uvs);
+                smpt.updateCorrectedUVs(sm, tnb_data) catch |err| {
+                    zgp_log.err("Failed to compute corrected texture UVs: {}", .{err});
+                    tnb_data.procedural_texturing_parameters.compensate_distorsions = false;
+                };
             }
             smpt.app_ctx.view.requestRedraw();
         }
@@ -587,7 +632,7 @@ pub fn rightPanel(m: *Module) void {
         if (tnb_data.texture_initialized) {
             c.ImGui_Text("Blending mode");
             c.ImGui_PushID("Blending mode");
-            if (c.ImGui_BeginCombo("Blending", @tagName(tnb_data.procedural_texturing_parameters.blending_mode), 0)) {
+            if (c.ImGui_BeginCombo("", @tagName(tnb_data.procedural_texturing_parameters.blending_mode), 0)) {
                 const enum_info = @typeInfo(BlendingMode).@"enum";
                 inline for (enum_info.field_values) |f| {
                     const is_selected = tnb_data.procedural_texturing_parameters.blending_mode == @as(BlendingMode, @fromBackingInt(@intCast(f)));
@@ -866,6 +911,11 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
             store.syncDataVBO(.vertex, Vec3f, attrs.vertex_normal orelse continue);
             store.syncDataVBO(.vertex, [2]Vec3f, attrs.vertex_tangent_basis orelse continue);
             store.syncDataVBO(.face, TriangleUVs, pd.triangle_uvs);
+            if (p.procedural_texturing_parameters.compensate_distorsions) {
+                if (p.corrected_uvs) |corrected_uvs| {
+                    store.syncDataVBO(.face, [3][3]Vec2f, corrected_uvs);
+                }
+            }
             const samples = pd.samples orelse continue;
             const pc_store = &smpt.app_ctx.point_cloud_store;
             const sample_scaling = p.sample_scaling orelse continue;

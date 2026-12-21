@@ -25,7 +25,7 @@ flowchart TD
     Repair --> Voro
     Check -->|"Valid"| Dual["Dual samples_surface_mesh + midpoint edge paths"]
     Dual --> S3["Stage 3: parameterizeSamplePatches"]
-    S3 -->|"Extrinsic PatchMesh + IT log-map warm start / Tutte + SLIM"| UVs["FaceData: triangle_uvs + triangle_dart"]
+    S3 -->|"Extrinsic PatchMesh + IT log-map warm start / Tutte + SLIM"| UVs["FaceData: triangle_uvs"]
 ```
 
 ---
@@ -148,7 +148,7 @@ For each edge `ssm_edge` of $D$ (oriented along `ssm.dart(ssm_edge)` from `start
 
 ## Stage 3 — 1-Ring Patch Parameterization (`parameterizeSamplePatches`)
 
-[`ParameterizationData.parameterizeSamplePatches`](../../../src/modules/SurfaceMeshParameterization.zig#L1474-L2107) and [`parameterization.zig`](../../../src/models/surface/parameterization.zig) assign 3 globally bijective, near-isometric local UV coordinates and boundary distances to every triangle of $M$ (`triangle_uvs: FaceData(TriangleUVs)`), indexed consistently via a canonical dart `triangle_dart` per face. Execution is split into sequential patch extraction, **parallel per-patch solving (`std.Io.Group`)**, and sequential write-back.
+[`ParameterizationData.parameterizeSamplePatches`](../../../src/modules/SurfaceMeshParameterization.zig#L1474-L2107) and [`parameterization.zig`](../../../src/models/surface/parameterization.zig) assign 3 globally bijective, near-isometric local UV coordinates and boundary distances to every triangle of $M$ (`triangle_uvs: FaceData(TriangleUVs)`), indexed consistently via the face's representative dart `sm.dart(f)`. Execution is split into sequential patch extraction, **parallel per-patch solving (`std.Io.Group`)**, and sequential write-back.
 
 ### 3.1 Overlapping 1-Ring Patch Extraction & Disk Validation
 
@@ -196,7 +196,7 @@ Even on $M_{IT}$, steep bumps and negative Gaussian curvature can cause log-map 
 
 1. **Boundary distance in UV space**: each worker casts solved UVs to `Vec2f` (keeping the UV origin $(0, 0)$ at `origin_v` with `sm.dart(origin_v)` aligned along $+X$) and computes each vertex's Euclidean distance in 2D UV space to `boundary_segments_local` via `geometry_utils.squaredDistanceSegmentPoint` (with a zero-length segment guard).
 2. **Normalization**: finds the maximum boundary distance $d_{\max}$ across the patch vertices and normalizes `distance_to_boundary` by $1 / d_{\max}$ when $d_{\max} > 0$.
-3. **Write-back & diagnostics**: writes each face's 3 corner UVs and boundary distances into `triangle_uvs` in `triangle_dart` order, populates diagnostic `VertexSet`s on `samples_surface_mesh` (`"slim_warm_start_samples"`, `"tutte_fallback_samples"`, `"fixed_boundary_fallback_samples"`, `"non_disk_patch_samples"`), and logs per-status counts and average SLIM iterations.
+3. **Write-back & diagnostics**: writes each face's 3 corner UVs and boundary distances into `triangle_uvs` in `sm.dart(f)` order, populates diagnostic `VertexSet`s on `samples_surface_mesh` (`"slim_warm_start_samples"`, `"tutte_fallback_samples"`, `"fixed_boundary_fallback_samples"`, `"non_disk_patch_samples"`), and logs per-status counts and average SLIM iterations.
 4. **Display UVs UI**: in [`rightPanel`](../../../src/modules/SurfaceMeshParameterization.zig#L2411-L2472), selecting a `VertexSet` on `samples_surface_mesh` copies the corresponding patch's `uvs` and `distance_to_boundary` into `pd.surface_mesh` vertex attributes `"vertex_uv"` (`Vec2f`) and `"vertex_boundary_dist"` (`f32`) for rendering.
 
 ---
@@ -217,7 +217,6 @@ Even on $M_{IT}$, steep bumps and negative Gaussian curvature can cause log-map 
 | `pd.surface_mesh` | `VertexSet` | `voronoi_vertices`, `voronoi_boundaries`, `voronoi_invalid_regions`, `voronoi_added_samples` | `VertexSet` | `connectSamples` |
 | `pd.surface_mesh` | `EdgeSet` | `shortest_paths` | `EdgeSet` | `connectSamples` |
 | `samples_surface_mesh` | `VertexSet` | `slim_warm_start_samples`, `tutte_fallback_samples`, `fixed_boundary_fallback_samples`, `non_disk_patch_samples` | `VertexSet` | `parameterizeSamplePatches` |
-| `pd.surface_mesh` | `FaceData` | `triangle_dart` | `Dart` | `parameterizeSamplePatches` |
 | `pd.surface_mesh` | `FaceData` | `triangle_uvs` | `TriangleUVs` | `parameterizeSamplePatches` |
 | `pd.surface_mesh` | `FaceSet` / `VertexSet` | `problematic_faces`, `problematic_vertices` | `CellSet` | `parameterizeSamplePatches` |
 | `pd.surface_mesh` | `VertexData` | `vertex_uv`, `vertex_boundary_dist` | `Vec2f` / `f32` | `rightPanel` ("Display UVs") |

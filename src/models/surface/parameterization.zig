@@ -5,11 +5,59 @@ const SurfaceMesh = @import("SurfaceMesh.zig");
 const invalid_index = @import("../../utils/data.zig").invalid_index;
 
 const vec = @import("../../geometry/vec.zig");
+const Vec2f = vec.Vec2f;
 const Vec3f = vec.Vec3f;
 
 const eigen = @import("../../geometry/eigen.zig");
 const SparseMatrix = eigen.SparseMatrix;
 const FactorizedSparseMatrix = eigen.FactorizedSparseMatrix;
+
+pub const TriangleUVs = struct {
+    samples: [3]u32, // the index of the 3 samples (i.e. patches) that contain the triangle
+    uvs: [3][3]Vec2f, // the UV coordinates of the 3 vertices of the triangle in each of the 3 patches
+    distance_to_boundary: [3][3]f32, // the distance of the 3 vertices of the triangle to the boundary of the patch in which it is contained (in the UV space of that patch)
+
+    // each sample s is snapped to a vertex v of the underlying SurfaceMesh sm
+    // v has a representative Dart d (sm.dart(v))
+    // the X axis of the UV frame of s (0 angle direction) is aligned with the edge d
+    // there are 2 cases:
+    // - v is an interior vertex: d is an arbitrary dart of v
+    // - v is a boundary vertex: d is the CW-most interior dart of v
+
+    // const t_uvs: TriangleUVs = ... // given a TriangleUVs
+    // const s0 = t_uvs.samples[0]; // and one of its samples
+    // const sm_v0 = pd.sample_surface_point.value(s0).type.vertex; // underlying SurfaceMesh vertex corresponding to the sample
+    // const d0 = pd.surface_mesh.dart(sm_v0); // dart whose edge is aligned with the X axis of s0's UV frame and has 0 angle in a given direction field
+
+    pub fn init() TriangleUVs {
+        return .{
+            .samples = .{ invalid_index, invalid_index, invalid_index },
+            .uvs = .{
+                .{ vec.zero(Vec2f), vec.zero(Vec2f), vec.zero(Vec2f) },
+                .{ vec.zero(Vec2f), vec.zero(Vec2f), vec.zero(Vec2f) },
+                .{ vec.zero(Vec2f), vec.zero(Vec2f), vec.zero(Vec2f) },
+            },
+            .distance_to_boundary = .{
+                .{ 0.0, 0.0, 0.0 },
+                .{ 0.0, 0.0, 0.0 },
+                .{ 0.0, 0.0, 0.0 },
+            },
+        };
+    }
+
+    pub fn registerSample(tri_uvs: *TriangleUVs, sample: u32) !void {
+        for (tri_uvs.samples, 0..) |s, i| {
+            if (s == sample) {
+                return error.TriangleAlreadyInPatch;
+            }
+            if (s == invalid_index) {
+                tri_uvs.samples[i] = sample;
+                return;
+            }
+        }
+        return error.TriangleBelongsToMoreThan3Patches;
+    }
+};
 
 /// Configuration parameters for Symmetric Dirichlet SLIM patch parameterization.
 pub const SlimConfig = struct {

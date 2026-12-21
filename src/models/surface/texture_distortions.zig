@@ -1,9 +1,8 @@
 const std = @import("std");
-const gl = @import("gl");
-const zgp_log = std.log.scoped(.zgp);
 
 const SurfaceMesh = @import("SurfaceMesh.zig");
-const TriangleUVs = @import("../../modules/SurfaceMeshParameterization.zig").ParameterizationData.TriangleUVs;
+const TriangleUVs = @import("parameterization.zig").TriangleUVs;
+const invalid_index = @import("../../utils/data.zig").invalid_index;
 
 const vec = @import("../../geometry/vec.zig");
 const Vec2f = vec.Vec2f;
@@ -15,9 +14,17 @@ const Mat3d = mat.Mat3d;
 
 const eigen = @import("../../geometry/eigen.zig");
 const geometry_utils = @import("../../geometry/utils.zig");
-const IBO = @import("../../rendering/IBO.zig");
 
-fn computeF(uv01: Vec2f, uv02: Vec2f, x0: Vec3f, x1: Vec3f, x2: Vec3f) Mat3f {
+fn faceVertices(sm: *const SurfaceMesh, f: SurfaceMesh.Face) [3]SurfaceMesh.Vertex {
+    const d = sm.dart(f);
+    return .{
+        sm.vertex(d),
+        sm.vertex(sm.phi1(d)),
+        sm.vertex(sm.phi_1(d)),
+    };
+}
+
+fn computeF(uv01: Vec2f, uv02: Vec2f, x0: Vec3f, x1: Vec3f, x2: Vec3f) ?Mat3f {
     // We express the two triangle edges in both spaces:
     //   U: edges in the UV plane, with an artificial third direction (z = 1);
     //   X: 3D edges, completed with the triangle normal.
@@ -32,16 +39,22 @@ fn computeF(uv01: Vec2f, uv02: Vec2f, x0: Vec3f, x1: Vec3f, x2: Vec3f) Mat3f {
     const n: Vec3f = vec.normalized(vec.cross(x01, x02));
     const X: Mat3d = .{ vec.cast(f64, x01), vec.cast(f64, x02), vec.cast(f64, n) };
     const U: Mat3d = .{ vec.cast(f64, uv01_extended), vec.cast(f64, uv02_extended), .{ 0.0, 0.0, 1.0 } };
-    const U_1: Mat3d = eigen.computeInverse3d(U).?;
+    const U_1: Mat3d = eigen.computeInverse3d(U) orelse return null;
 
     const XUU_1: Mat3d = mat.mul(X, U_1);
 
     return mat.cast(f32, XUU_1);
 }
 
-fn computeFonPatch(uvs: [3]Vec2f, positions: [3]Vec3f, order: [3]usize) Mat3f {
+fn computeFonPatch(uvs: [3]Vec2f, positions: [3]Vec3f, order: [3]usize) ?Mat3f {
     // Corners order depends of the patch, the first corner is the UV origin while the others defines edges used by computeF
-    return computeF(vec.sub(uvs[order[1]], uvs[order[0]]), vec.sub(uvs[order[2]], uvs[order[0]]), positions[order[0]], positions[order[1]], positions[order[2]]);
+    return computeF(
+        vec.sub(uvs[order[1]], uvs[order[0]]),
+        vec.sub(uvs[order[2]], uvs[order[0]]),
+        positions[order[0]],
+        positions[order[1]],
+        positions[order[2]],
+    );
 }
 
 fn computePlanarDistortion(F: Mat3d) struct { area: f64, angle: f64 } {
@@ -61,92 +74,70 @@ fn computePlanarDistortion(F: Mat3d) struct { area: f64, angle: f64 } {
     };
 }
 
-fn computeDistortion(
-    id_triangle: u32,
-    id_vertices_triangle: [3]u32,
-    vbo_position: [*]Vec3f,
-    face_triangleuvs: SurfaceMesh.FaceData(TriangleUVs),
-    face_area_distortion: *SurfaceMesh.FaceData(Vec3f),
-    face_angle_distortion: *SurfaceMesh.FaceData(Vec3f),
-) [3]Mat3d {
+pub fn computeFaceDistortions(
+    sm: *const SurfaceMesh,
+    f: SurfaceMesh.Face,
+    vertex_position: SurfaceMesh.VertexData(Vec3f),
+    face_triangle_uvs: SurfaceMesh.FaceData(TriangleUVs),
+    out_area_distortion: ?*SurfaceMesh.FaceData(Vec3f),
+    out_angle_distortion: ?*SurfaceMesh.FaceData(Vec3f),
+) [3]Mat2f {
+    const verts = faceVertices(sm, f);
     const positions: [3]Vec3f = .{
-        vbo_position[id_vertices_triangle[0]],
-        vbo_position[id_vertices_triangle[1]],
-        vbo_position[id_vertices_triangle[2]],
+        vertex_position.value(verts[0]),
+        vertex_position.value(verts[1]),
+        vertex_position.value(verts[2]),
     };
 
-    const face_cell: SurfaceMesh.Face = .{ .index = id_triangle };
-    const uv = face_triangleuvs.value(face_cell).uvs;
-    const F0 = computeFonPatch(uv[0], positions, .{ 0, 1, 2 });
-    const F1 = computeFonPatch(uv[1], positions, .{ 1, 2, 0 });
-    const F2 = computeFonPatch(uv[2], positions, .{ 2, 0, 1 });
+    const face_uvs = face_triangle_uvs.value(f);
+    const orders = [3][3]usize{
+        .{ 0, 1, 2 },
+        .{ 1, 2, 0 },
+        .{ 2, 0, 1 },
+    };
 
-    const F0d = mat.cast(f64, F0);
-    var S, var V, _ = eigen.computeJacobiSVD3D(F0d);
-    const Vt0 = mat.transpose(V);
-    const S0 = mat.mul(V, mat.mul(S, Vt0));
-    const distortion0 = computePlanarDistortion(F0d);
-    const uv_area_distortion0: f32 = @floatCast(distortion0.area);
-    const uv_angle_distortion0: f32 = @floatCast(distortion0.angle);
+    var result: [3]Mat2f = undefined;
+    var area_distortion: Vec3f = .{ 0.0, 0.0, 0.0 };
+    var angle_distortion: Vec3f = .{ 0.0, 0.0, 0.0 };
 
-    const F1d = mat.cast(f64, F1);
-    S, V, _ = eigen.computeJacobiSVD3D(F1d);
-    const Vt1 = mat.transpose(V);
-    const S1 = mat.mul(V, mat.mul(S, Vt1));
-    const distortion1 = computePlanarDistortion(F1d);
-    const uv_area_distortion1: f32 = @floatCast(distortion1.area);
-    const uv_angle_distortion1: f32 = @floatCast(distortion1.angle);
+    for (0..3) |patch| {
+        if (face_uvs.samples[patch] == invalid_index) {
+            result[patch] = .{ .{ 1.0, 0.0 }, .{ 0.0, 1.0 } };
+            continue;
+        }
+        const F = computeFonPatch(face_uvs.uvs[patch], positions, orders[patch]) orelse {
+            result[patch] = .{ .{ 1.0, 0.0 }, .{ 0.0, 1.0 } };
+            continue;
+        };
 
-    const F2d = mat.cast(f64, F2);
-    S, V, _ = eigen.computeJacobiSVD3D(F2d);
-    const Vt2 = mat.transpose(V);
-    const S2 = mat.mul(V, mat.mul(S, Vt2));
-    const distortion2 = computePlanarDistortion(F2d);
-    const uv_area_distortion2: f32 = @floatCast(distortion2.area);
-    const uv_angle_distortion2: f32 = @floatCast(distortion2.angle);
+        const Fd = mat.cast(f64, F);
+        const S_svd, const V, _ = eigen.computeJacobiSVD3D(Fd);
+        const Vt = mat.transpose(V);
+        const S_mat = mat.mul(V, mat.mul(S_svd, Vt));
+        result[patch] = .{
+            .{ @floatCast(S_mat[0][0]), @floatCast(S_mat[0][1]) },
+            .{ @floatCast(S_mat[1][0]), @floatCast(S_mat[1][1]) },
+        };
 
-    var result: [3]Mat3d = undefined;
-    result[0] = S0;
-    result[1] = S1;
-    result[2] = S2;
+        const distortion = computePlanarDistortion(Fd);
+        area_distortion[patch] = @floatCast(distortion.area);
+        angle_distortion[patch] = @floatCast(distortion.angle);
+    }
 
-    face_area_distortion.valuePtr(face_cell).* = .{ uv_area_distortion0, uv_area_distortion1, uv_area_distortion2 };
-    face_angle_distortion.valuePtr(face_cell).* = .{ uv_angle_distortion0, uv_angle_distortion1, uv_angle_distortion2 };
+    if (out_area_distortion) |d| {
+        d.valuePtr(f).* = area_distortion;
+    }
+    if (out_angle_distortion) |d| {
+        d.valuePtr(f).* = angle_distortion;
+    }
 
     return result;
 }
 
-pub fn computeFaceDistortions(
-    f: SurfaceMesh.Face,
-    ibo: [*]u32,
-    vbo_position: []Vec3f,
-    triangle_uv: SurfaceMesh.FaceData(TriangleUVs),
-    area_distortion_celldata: *SurfaceMesh.FaceData(Vec3f),
-    angle_distortion_celldata: *SurfaceMesh.FaceData(Vec3f),
-) [3]Mat2f {
-    const id_face = f.index;
-    const id_vertices_triangle: [3]u32 = .{
-        ibo[id_face * 3 + 0],
-        ibo[id_face * 3 + 1],
-        ibo[id_face * 3 + 2],
-    };
-
-    const S_d = computeDistortion(@intCast(id_face), id_vertices_triangle, vbo_position.ptr, triangle_uv, area_distortion_celldata, angle_distortion_celldata);
-
-    var S: [3]Mat2f = undefined;
-    for (0..3) |u| {
-        S[u][0][0] = @floatCast(S_d[u][0][0]);
-        S[u][0][1] = @floatCast(S_d[u][0][1]);
-        S[u][1][0] = @floatCast(S_d[u][1][0]);
-        S[u][1][1] = @floatCast(S_d[u][1][1]);
-    }
-    return S;
-}
-
-fn uvVariableKey(sample_id: u32, vertex_id: u32) u64 {
+fn uvVariableKey(sample_id: u32, vertex: SurfaceMesh.Vertex) u64 {
     // Un même sommet du maillage peut avoir une UV différente dans chaque patch.
     // La variable globale est donc indexée par le couple (patch, sommet), pas par le sommet seul.
-    return (@as(u64, sample_id) << 32) | vertex_id;
+    return (@as(u64, sample_id) << 32) | vertex.index;
 }
 
 fn findRoot(parent: []u32, index: u32) u32 {
@@ -182,80 +173,55 @@ fn unionRoots(parent: []u32, a: u32, b: u32) void {
 // 4. résoudre séparément U et V, puis recopier les solutions dans les données de face.
 pub fn computeCorrectedTextureUVs(
     allocator: std.mem.Allocator,
-    io: std.Io,
-    sm: *SurfaceMesh,
+    sm: *const SurfaceMesh,
     vertex_position: SurfaceMesh.VertexData(Vec3f),
-    ibo: *IBO,
-    face_triangleuvs: SurfaceMesh.FaceData(TriangleUVs),
-) SurfaceMesh.FaceData([3][3]Vec2f) {
-    const array_vbo_position = vertex_position.data.storage.items;
-
-    gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo.index);
-    const ptr_ibo = gl.MapBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.READ_ONLY);
-    const array_ibo: [*]u32 = @ptrCast(@alignCast(ptr_ibo));
-
-    const corrected_uv_data = sm.getOrAddData(.face, [3][3]Vec2f, "corrected_texture_uvs") catch |err| {
-        std.debug.panic("Failed to create corrected texture UV data: {}\n", .{err});
-    };
-    var corrected_uv_celldata = corrected_uv_data.@"0";
-
-    // We want to express area distortion per face, one distortion per patch so we use Vec3f instead of f32
-    const area_distortion_data = sm.getOrAddData(.face, Vec3f, "uv_area_distortion") catch |err|
-        {
-            std.debug.panic("Failed to create uv area distortion data {}\n", .{err});
-        };
-    var area_distortion_celldata = area_distortion_data.@"0";
-
-    // We want to express angle distortion per face, one distortion per patch so we use Vec3f instead of f32
-    const angle_distortion_data = sm.getOrAddData(.face, Vec3f, "uv_angle_distortion") catch |err|
-        {
-            std.debug.panic("Failed to create uv angle distortion data {}\n", .{err});
-        };
-    var angle_distortion_celldata = angle_distortion_data.@"0";
-
-    const face_distortions = allocator.alloc([3]Mat2f, face_triangleuvs.data.storage.items.len) catch unreachable;
+    face_triangle_uvs: SurfaceMesh.FaceData(TriangleUVs),
+    out_corrected_uvs: *SurfaceMesh.FaceData([3][3]Vec2f),
+    out_area_distortion: ?*SurfaceMesh.FaceData(Vec3f),
+    out_angle_distortion: ?*SurfaceMesh.FaceData(Vec3f),
+) !void {
+    const face_distortions = try allocator.alloc([3]Mat2f, face_triangle_uvs.data.storage.items.len);
     defer allocator.free(face_distortions);
-    const face_areas = allocator.alloc(f32, face_triangleuvs.data.storage.items.len) catch unreachable;
+    const face_areas = try allocator.alloc(f32, face_triangle_uvs.data.storage.items.len);
     defer allocator.free(face_areas);
 
-    const t = std.Io.Timestamp.now(io, .real);
     const ComputeFaceDistortionTask = struct {
-        ibo: [*]u32,
-        vbo_position: []Vec3f,
-        triangle_uv: SurfaceMesh.FaceData(TriangleUVs),
+        sm: *const SurfaceMesh,
+        vertex_position: SurfaceMesh.VertexData(Vec3f),
+        face_triangle_uvs: SurfaceMesh.FaceData(TriangleUVs),
         face_distortions: [][3]Mat2f,
         face_areas: []f32,
-        area_distortion_celldata: *SurfaceMesh.FaceData(Vec3f),
-        angle_distortion_celldata: *SurfaceMesh.FaceData(Vec3f),
+        out_area_distortion: ?*SurfaceMesh.FaceData(Vec3f),
+        out_angle_distortion: ?*SurfaceMesh.FaceData(Vec3f),
 
         pub fn run(task: *@This(), face: SurfaceMesh.Face) void {
             task.face_distortions[face.index] = computeFaceDistortions(
+                task.sm,
                 face,
-                task.ibo,
-                task.vbo_position,
-                task.triangle_uv,
-                task.area_distortion_celldata,
-                task.angle_distortion_celldata,
+                task.vertex_position,
+                task.face_triangle_uvs,
+                task.out_area_distortion,
+                task.out_angle_distortion,
             );
-            const positions: [3]Vec3f = .{
-                task.vbo_position[task.ibo[face.index * 3]],
-                task.vbo_position[task.ibo[face.index * 3 + 1]],
-                task.vbo_position[task.ibo[face.index * 3 + 2]],
-            };
-            task.face_areas[face.index] = geometry_utils.triangleArea(positions[0], positions[1], positions[2]);
+            const verts = faceVertices(task.sm, face);
+            task.face_areas[face.index] = geometry_utils.triangleArea(
+                task.vertex_position.value(verts[0]),
+                task.vertex_position.value(verts[1]),
+                task.vertex_position.value(verts[2]),
+            );
         }
     };
 
-    const face_task_runner = SurfaceMesh.ParallelFaceTaskRunner.init(sm) catch unreachable;
-    face_task_runner.run(ComputeFaceDistortionTask{
-        .ibo = array_ibo,
-        .vbo_position = array_vbo_position,
-        .triangle_uv = face_triangleuvs,
+    const face_task_runner = try SurfaceMesh.ParallelFaceTaskRunner.init(sm);
+    try face_task_runner.run(ComputeFaceDistortionTask{
+        .sm = sm,
+        .vertex_position = vertex_position,
+        .face_triangle_uvs = face_triangle_uvs,
         .face_distortions = face_distortions,
         .face_areas = face_areas,
-        .area_distortion_celldata = &area_distortion_celldata,
-        .angle_distortion_celldata = &angle_distortion_celldata,
-    }) catch unreachable;
+        .out_area_distortion = out_area_distortion,
+        .out_angle_distortion = out_angle_distortion,
+    });
 
     var variable_indices: std.AutoHashMapUnmanaged(u64, u32) = .empty;
     defer variable_indices.deinit(allocator);
@@ -263,47 +229,49 @@ pub fn computeCorrectedTextureUVs(
     defer original_uvs.deinit(allocator);
     var face_it = sm.faceIterator();
     while (face_it.next()) |face| {
-        const face_uvs = face_triangleuvs.value(face);
+        const verts = faceVertices(sm, face);
+        const face_uvs = face_triangle_uvs.value(face);
         for (0..3) |patch| {
             const sample_id = face_uvs.samples[patch];
+            if (sample_id == invalid_index) continue;
 
             for (0..3) |corner| {
-                const vertex_id = array_ibo[face.index * 3 + corner];
-                const key = uvVariableKey(sample_id, vertex_id);
-                const result = variable_indices.getOrPut(allocator, key) catch unreachable;
+                const key = uvVariableKey(sample_id, verts[corner]);
+                const result = try variable_indices.getOrPut(allocator, key);
                 if (!result.found_existing) {
                     result.value_ptr.* = @intCast(original_uvs.items.len);
-                    original_uvs.append(allocator, face_uvs.uvs[patch][corner]) catch unreachable;
+                    try original_uvs.append(allocator, face_uvs.uvs[patch][corner]);
                 }
             }
         }
     }
 
     const variable_count = original_uvs.items.len;
-    const parents = allocator.alloc(u32, variable_count) catch unreachable;
+    const parents = try allocator.alloc(u32, variable_count);
     defer allocator.free(parents);
     for (parents, 0..) |*parent, index| parent.* = @intCast(index);
 
     face_it = sm.faceIterator();
     while (face_it.next()) |face| {
         if (face_areas[face.index] <= 0) continue;
-        const face_uvs = face_triangleuvs.value(face);
+        const verts = faceVertices(sm, face);
+        const face_uvs = face_triangle_uvs.value(face);
         for (0..3) |patch| {
             const sample_id = face_uvs.samples[patch];
-            if (sample_id == std.math.maxInt(u32)) continue;
+            if (sample_id == invalid_index) continue;
 
-            const variable_0 = variable_indices.get(uvVariableKey(sample_id, array_ibo[face.index * 3])).?;
-            const variable_1 = variable_indices.get(uvVariableKey(sample_id, array_ibo[face.index * 3 + 1])).?;
-            const variable_2 = variable_indices.get(uvVariableKey(sample_id, array_ibo[face.index * 3 + 2])).?;
+            const variable_0 = variable_indices.get(uvVariableKey(sample_id, verts[0])).?;
+            const variable_1 = variable_indices.get(uvVariableKey(sample_id, verts[1])).?;
+            const variable_2 = variable_indices.get(uvVariableKey(sample_id, verts[2])).?;
             unionRoots(parents, variable_0, variable_1);
             unionRoots(parents, variable_0, variable_2);
         }
     }
 
-    const root_has_anchor = allocator.alloc(bool, variable_count) catch unreachable;
+    const root_has_anchor = try allocator.alloc(bool, variable_count);
     defer allocator.free(root_has_anchor);
     @memset(root_has_anchor, false);
-    const variable_is_anchor = allocator.alloc(bool, variable_count) catch unreachable;
+    const variable_is_anchor = try allocator.alloc(bool, variable_count);
     defer allocator.free(variable_is_anchor);
     @memset(variable_is_anchor, false);
     for (0..variable_count) |index| {
@@ -314,7 +282,7 @@ pub fn computeCorrectedTextureUVs(
         }
     }
 
-    const free_indices = allocator.alloc(i32, variable_count) catch unreachable;
+    const free_indices = try allocator.alloc(i32, variable_count);
     defer allocator.free(free_indices);
     var free_variable_count: usize = 0;
     for (variable_is_anchor, 0..) |is_anchor, index| {
@@ -336,33 +304,34 @@ pub fn computeCorrectedTextureUVs(
     defer allocator.free(solution_y);
 
     if (free_variable_count > 0) {
-        rhs_x = allocator.alloc(eigen.Scalar, free_variable_count) catch unreachable;
-        rhs_y = allocator.alloc(eigen.Scalar, free_variable_count) catch unreachable;
-        solution_x = allocator.alloc(eigen.Scalar, free_variable_count) catch unreachable;
-        solution_y = allocator.alloc(eigen.Scalar, free_variable_count) catch unreachable;
+        rhs_x = try allocator.alloc(eigen.Scalar, free_variable_count);
+        rhs_y = try allocator.alloc(eigen.Scalar, free_variable_count);
+        solution_x = try allocator.alloc(eigen.Scalar, free_variable_count);
+        solution_y = try allocator.alloc(eigen.Scalar, free_variable_count);
         @memset(rhs_x, 0);
         @memset(rhs_y, 0);
 
         var triplets: std.ArrayList(eigen.SparseMatrix.Triplet) = .empty;
         defer triplets.deinit(allocator);
 
-        const triplet_capacity = std.math.mul(usize, sm.nbCells(.face), 36) catch unreachable;
-        triplets.ensureTotalCapacity(allocator, triplet_capacity) catch unreachable;
+        const triplet_capacity = try std.math.mul(usize, sm.nbCells(.face), 36);
+        try triplets.ensureTotalCapacity(allocator, triplet_capacity);
         face_it = sm.faceIterator();
         while (face_it.next()) |face| {
-            const face_uvs = face_triangleuvs.value(face);
+            const verts = faceVertices(sm, face);
+            const face_uvs = face_triangle_uvs.value(face);
             const area = face_areas[face.index];
             if (area <= 0) continue;
 
             for (0..3) |patch| {
                 const sample_id = face_uvs.samples[patch];
-                if (sample_id == std.math.maxInt(u32)) continue;
+                if (sample_id == invalid_index) continue;
 
                 const distortion = face_distortions[face.index][patch];
                 const variables = [3]u32{
-                    variable_indices.get(uvVariableKey(sample_id, array_ibo[face.index * 3])).?,
-                    variable_indices.get(uvVariableKey(sample_id, array_ibo[face.index * 3 + 1])).?,
-                    variable_indices.get(uvVariableKey(sample_id, array_ibo[face.index * 3 + 2])).?,
+                    variable_indices.get(uvVariableKey(sample_id, verts[0])).?,
+                    variable_indices.get(uvVariableKey(sample_id, verts[1])).?,
+                    variable_indices.get(uvVariableKey(sample_id, verts[2])).?,
                 };
                 const weight: eigen.Scalar = @floatCast(area);
                 for (0..3) |edge| {
@@ -379,7 +348,7 @@ pub fn computeCorrectedTextureUVs(
                     if (free_i >= 0) {
                         const row_i: i32 = free_i;
 
-                        triplets.append(allocator, .{ .row = row_i, .col = row_i, .value = weight }) catch unreachable;
+                        try triplets.append(allocator, .{ .row = row_i, .col = row_i, .value = weight });
                         rhs_x[@intCast(row_i)] -= weight * @as(eigen.Scalar, delta[0]);
                         rhs_y[@intCast(row_i)] -= weight * @as(eigen.Scalar, delta[1]);
                         if (free_j < 0) {
@@ -394,7 +363,7 @@ pub fn computeCorrectedTextureUVs(
                     if (free_j >= 0) {
                         const row_j: i32 = free_j;
 
-                        triplets.append(allocator, .{ .row = row_j, .col = row_j, .value = weight }) catch unreachable;
+                        try triplets.append(allocator, .{ .row = row_j, .col = row_j, .value = weight });
                         rhs_x[@intCast(row_j)] += weight * @as(eigen.Scalar, delta[0]);
                         rhs_y[@intCast(row_j)] += weight * @as(eigen.Scalar, delta[1]);
                         if (free_i < 0) {
@@ -408,8 +377,8 @@ pub fn computeCorrectedTextureUVs(
                     if (free_i >= 0 and free_j >= 0) {
                         const row_i: i32 = free_i;
                         const row_j: i32 = free_j;
-                        triplets.append(allocator, .{ .row = row_i, .col = row_j, .value = -weight }) catch unreachable;
-                        triplets.append(allocator, .{ .row = row_j, .col = row_i, .value = -weight }) catch unreachable;
+                        try triplets.append(allocator, .{ .row = row_i, .col = row_j, .value = -weight });
+                        try triplets.append(allocator, .{ .row = row_j, .col = row_i, .value = -weight });
                     }
                 }
             }
@@ -429,14 +398,14 @@ pub fn computeCorrectedTextureUVs(
 
     face_it = sm.faceIterator();
     while (face_it.next()) |face| {
-        const face_uvs = face_triangleuvs.value(face);
+        const verts = faceVertices(sm, face);
+        const face_uvs = face_triangle_uvs.value(face);
         var corrected_uvs = face_uvs.uvs;
         for (0..3) |patch| {
             const sample_id = face_uvs.samples[patch];
-            if (sample_id == std.math.maxInt(u32)) continue;
+            if (sample_id == invalid_index) continue;
             for (0..3) |corner| {
-                const vertex_id = array_ibo[face.index * 3 + corner];
-                const variable_index = variable_indices.get(uvVariableKey(sample_id, vertex_id)).?;
+                const variable_index = variable_indices.get(uvVariableKey(sample_id, verts[corner])).?;
                 const free_index = free_indices[variable_index];
                 if (free_index >= 0) {
                     corrected_uvs[patch][corner] = .{
@@ -448,14 +417,6 @@ pub fn computeCorrectedTextureUVs(
                 }
             }
         }
-        corrected_uv_celldata.valuePtr(face).* = corrected_uvs;
+        out_corrected_uvs.valuePtr(face).* = corrected_uvs;
     }
-
-    gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo.index);
-    _ = gl.UnmapBuffer(gl.ELEMENT_ARRAY_BUFFER);
-
-    const elapsed: f64 = @floatFromInt(std.Io.Timestamp.untilNow(t, io, .real).nanoseconds);
-    zgp_log.info("Continuous texture UVs computed in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
-
-    return corrected_uv_celldata;
 }

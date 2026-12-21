@@ -80,9 +80,6 @@ pub const ParameterizationData = struct {
     // each triangle of the underlying SurfaceMesh is thus associated with 3 parameterization patches, one for each of the 3 samples of the triangle region of the samples SurfaceMesh that contains it
     // for each of these 3 patches, the TriangleUVs data stores the index of the sample along with the UV coordinates of the 3 vertices of the triangle in that patch
     triangle_uvs: SurfaceMesh.FaceData(TriangleUVs) = undefined,
-    // for each face of the underlying SurfaceMesh, the canonical dart used to represent it, so that the vertices of the face can be accessed in a consistent order
-    // no matter which dart of the face is used to reach it (initialized in parameterizeSamplePatches)
-    triangle_dart: SurfaceMesh.FaceData(SurfaceMesh.Dart) = undefined,
 
     samples_connected: bool = false,
     uv_computed: bool = false,
@@ -93,52 +90,7 @@ pub const ParameterizationData = struct {
     hot_reload_parameterization: bool = true, // whether to recompute the parameterization patches and UV coordinates of the underlying SurfaceMesh triangles whenever a sample is added, removed or moved
     selected_sample: ?PointCloud.Point = null, // the sample that is currently selected by the user, if any
 
-    pub const TriangleUVs = struct {
-        samples: [3]u32, // the index of the 3 samples (i.e. patches) that contain the triangle
-        uvs: [3][3]Vec2f, // the UV coordinates of the 3 vertices of the triangle in each of the 3 patches
-        distance_to_boundary: [3][3]f32, // the distance of the 3 vertices of the triangle to the boundary of the patch in which it is contained (in the UV space of that patch)
-
-        // each sample s is snapped to a vertex v of the underlying SurfaceMesh sm
-        // v has a representative Dart d (sm.dart(v))
-        // the X axis of the UV frame of s (0 angle direction) is aligned with the edge d
-        // there are 2 cases:
-        // - v is an interior vertex: d is an arbitrary dart of v
-        // - v is a boundary vertex: d is the CW-most interior dart of v
-
-        // const t_uvs: TriangleUVs = ... // given a TriangleUVs
-        // const s0 = t_uvs.samples[0]; // and one of its samples
-        // const sm_v0 = pd.sample_surface_point.value(s0).type.vertex; // underlying SurfaceMesh vertex corresponding to the sample
-        // const d0 = pd.surface_mesh.dart(sm_v0); // dart whose edge is aligned with the X axis of s0's UV frame and has 0 angle in a given direction field
-
-        pub fn init() TriangleUVs {
-            return .{
-                .samples = .{ invalid_index, invalid_index, invalid_index },
-                .uvs = .{
-                    .{ vec.zero(Vec2f), vec.zero(Vec2f), vec.zero(Vec2f) },
-                    .{ vec.zero(Vec2f), vec.zero(Vec2f), vec.zero(Vec2f) },
-                    .{ vec.zero(Vec2f), vec.zero(Vec2f), vec.zero(Vec2f) },
-                },
-                .distance_to_boundary = .{
-                    .{ 0.0, 0.0, 0.0 },
-                    .{ 0.0, 0.0, 0.0 },
-                    .{ 0.0, 0.0, 0.0 },
-                },
-            };
-        }
-
-        pub fn registerSample(tri_uvs: *TriangleUVs, sample: u32) !void {
-            for (tri_uvs.samples, 0..) |s, i| {
-                if (s == sample) {
-                    return error.TriangleAlreadyInPatch;
-                }
-                if (s == invalid_index) {
-                    tri_uvs.samples[i] = sample;
-                    return;
-                }
-            }
-            return error.TriangleBelongsToMoreThan3Patches;
-        }
-    };
+    pub const TriangleUVs = parameterization.TriangleUVs;
 
     pub fn sampleVertex(pd: *const ParameterizationData, sample: PointCloud.Point) SurfaceMesh.Vertex {
         return pd.surface_mesh.vertex(pd.sample_surface_point.value(sample).type.vertex);
@@ -1654,16 +1606,14 @@ pub const ParameterizationData = struct {
         const it_sm = it_ctx.intrinsic_surface_mesh;
 
         if (!pd.uv_computed) {
-            pd.triangle_dart, _ = try sm.getOrAddData(.face, SurfaceMesh.Dart, "triangle_dart");
             pd.triangle_uvs, _ = try sm.getOrAddData(.face, TriangleUVs, "triangle_uvs");
         }
 
         const t = std.Io.Timestamp.now(pd.app_ctx.io, .real);
 
-        // init the triangle canonical Dart & UVs data
+        // init the triangle UVs data
         var sm_f_it = sm.faceIterator();
         while (sm_f_it.next()) |f| {
-            pd.triangle_dart.valuePtr(f).* = sm.dart(f);
             pd.triangle_uvs.valuePtr(f).* = .init();
         }
 
@@ -2236,7 +2186,6 @@ pub const ParameterizationData = struct {
         pd.app_ctx.surface_mesh_store.surfaceMeshCellSetUpdated(ssm, .vertex, non_disk_samples);
         pd.app_ctx.view.requestRedraw();
 
-        pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .face, SurfaceMesh.Dart, pd.triangle_dart);
         pd.uv_computed = true;
         pd.app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .face, TriangleUVs, pd.triangle_uvs);
 
@@ -2283,7 +2232,7 @@ pub const ParameterizationData = struct {
         var total = pd.face_distortions.?;
         var face_it = sm.faceIterator();
         while (face_it.next()) |face| {
-            const d = pd.triangle_dart.value(face);
+            const d = sm.dart(face);
             const positions = [3]Vec3f{
                 vertex_position.value(sm.vertex(d)),
                 vertex_position.value(sm.vertex(sm.phi1(d))),
@@ -3040,7 +2989,7 @@ pub fn rightPanel(m: *Module) void {
                 }
                 var f_it = sm.faceIterator();
                 while (f_it.next()) |f| {
-                    const tri_dart = pd.triangle_dart.value(f);
+                    const tri_dart = sm.dart(f);
                     const tri_uvs = pd.triangle_uvs.value(f);
                     for (tri_uvs.samples, 0..) |s, idx| {
                         for (selected_samples.items) |selected_sample| {

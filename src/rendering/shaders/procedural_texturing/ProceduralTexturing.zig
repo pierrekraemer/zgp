@@ -58,6 +58,7 @@ tbo_rotation_uniform: c_int = undefined,
 tbo_dir_ref_tile_uniform: c_int = undefined,
 tbo_normal_samples_uniform: c_int = undefined,
 tbo_samples_texture_position_uniform: c_int = undefined,
+tbo_face_index_buffer_uniform: c_int = undefined,
 visu_option_uniform: c_int = undefined,
 visu_sample_uniform: c_int = undefined,
 draw_albedo_focused_patch_uniform: c_int = undefined,
@@ -119,6 +120,7 @@ pub fn linkAttributes(pt: *ProceduralTexturing) !void {
     pt.draw_albedo_focused_patch_uniform = gl.GetUniformLocation(pt.program.index, "u_visu_albedo_one_patch");
     pt.tbo_normal_samples_uniform = gl.GetUniformLocation(pt.program.index, "u_normal_samples");
     pt.tbo_samples_texture_position_uniform = gl.GetUniformLocation(pt.program.index, "u_samples_texture_position");
+    pt.tbo_face_index_buffer_uniform = gl.GetUniformLocation(pt.program.index, "u_face_index_buffer");
     pt.normal_interpolated_uniform = gl.GetUniformLocation(pt.program.index, "u_normal_interpolated");
     pt.footprint_scale_uniform = gl.GetUniformLocation(pt.program.index, "u_footprint_scale");
     pt.position_attrib = .{
@@ -158,6 +160,7 @@ pub const Parameters = struct {
     tbo_dir_ref_tile: TextureBuffer,
     tbo_normal_samples: TextureBuffer,
     tbo_samples_texture_position: TextureBuffer,
+    tbo_face_index_buffer: TextureBuffer,
     vertices_normal_vbo: ?VBO = null,
     vertices_position_vbo: ?VBO = null,
     face_triangle_uvs: ?VBO = null,
@@ -192,6 +195,7 @@ pub const Parameters = struct {
             .tbo_dir_ref_tile = .init(),
             .tbo_normal_samples = .init(),
             .tbo_samples_texture_position = .init(),
+            .tbo_face_index_buffer = .init(),
         };
     }
 
@@ -206,6 +210,7 @@ pub const Parameters = struct {
         p.tbo_triangle_uvs.deinit();
         p.tbo_dir_ref_tile.deinit();
         p.tbo_samples_texture_position.deinit();
+        p.tbo_face_index_buffer.deinit();
         p.textureData.exemplar_texture.deinit();
         p.tbo_corrected_uvs.deinit();
         if (p.textureData.exemplar_texture_normal) |*t| {
@@ -299,6 +304,9 @@ pub const Parameters = struct {
         p.tbo_samples_texture_position.bindBufferToShader(13, p.samples_texture_position_vbo.?.index, gl.RG32F);
         gl.Uniform1i(p.shader.tbo_samples_texture_position_uniform, 13);
 
+        p.tbo_face_index_buffer.bindBufferToShader(14, ibo.cell_index_buffer_index, gl.R32UI);
+        gl.Uniform1i(p.shader.tbo_face_index_buffer_uniform, 14);
+
         gl.Uniform4fv(p.shader.ambiant_color_uniform, 1, @ptrCast(&p.ambiant_color));
         gl.Uniform3fv(p.shader.light_position_uniform, 1, @ptrCast(&p.light_position));
         gl.UniformMatrix4fv(p.shader.view_matrix_uniform, 1, gl.FALSE, @ptrCast(&p.view_matrix));
@@ -314,6 +322,7 @@ pub const Parameters = struct {
         gl.Uniform1f(p.shader.footprint_scale_uniform, p.footprint_scale);
         gl.BindVertexArray(p.vao.index);
         defer gl.BindVertexArray(0);
+        std.debug.assert(ibo.primitive == .triangles);
         gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo.index);
         defer gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, 0);
         gl.DrawElements(gl.TRIANGLES, @intCast(ibo.nb_indices), gl.UNSIGNED_INT, 0);
