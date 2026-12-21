@@ -120,3 +120,24 @@ Modules stay decoupled by default through **Model Stores**, with two deliberate 
 2. **Direct `AppContext` sibling access (rare, explicit)**: E.g., `SurfaceMeshConnectivity` reads `app_ctx.surface_mesh_curvature.surfaceMeshCurvatureDatas(sm)` when adaptive remeshing needs principal curvatures, and calls `app_ctx.surface_mesh_std_datas.updateComputableStdDatas(sm)` after topology edits.
 
 See [`docs/recipes.md`](recipes.md#1-add-a-new-module) for the step-by-step checklist to add a new module.
+
+---
+
+## 5. Module Design & Hygiene Rules
+
+- **Data placement & single source of truth**:
+  - Do not add sparse lookup `CellData`/`PointData` columns onto a model to track module-local mappings (use a `CellSet` or a module-owned `AutoHashMapUnmanaged(SurfaceMesh.Vertex, ...)` instead).
+  - Do not push shader- or consumer-only `Data` columns into upstream modules; derive and cache them in the consuming module.
+  - Reuse existing `*StdDatas` slots (e.g., `PointCloudStdDatas.normal`) rather than inventing duplicate custom attributes, and avoid redundant `set*StdData` calls after `create*`.
+  - Use strong cell handle types (`SurfaceMesh.Vertex`, `PointCloud.Point`, etc.) in hash maps and state fields instead of raw `u32` indices.
+  - Use `addData` when creating brand-new columns on a model you just created; reserve `getOrAddData` for columns that may legitimately already exist.
+- **Rendering & GPU resource cleanup**:
+  - Call `store.syncDataVBO(...)` in `draw()` for every store-managed attribute bound to a shader.
+  - Call `deinit()` on every owned `Shader.Parameters`, `IBO`, and `VBO` in module `deinit()`.
+- **Interactive input & UI safety**:
+  - Filter mouse clicks explicitly (e.g., `event.button.button == c.SDL_BUTTON_LEFT`).
+  - Reset hover/selection state in `selectedModelChanged`, key-up handlers, and `*Destroyed` hooks (and trigger `requestRedraw()` on modifier changes like `Shift` when previewing an action).
+  - Clamp scroll-wheel-adjusted values (e.g., sphere radius) to sane bounds.
+  - Guard optional `std_datas` before unwrapping inside event handlers rather than using blind `.?`.
+  - Keep UI disable predicates aligned with the actual preconditions of the function they call.
+  - Log errors with `zgp_log` rather than `std.debug.print`.

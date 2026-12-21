@@ -75,3 +75,17 @@ When implementing a new model family such as [`VolumeMesh`](05-models/volume-mes
 3. Add the new variant to `AppContext.ModelSelection` and `Module.SupportedModels`, plus lifecycle/update hooks to `Module.VTable`.
 4. Add `imgui.<model>ListBox` and `<model>CellDataComboBox` helpers in `src/ui/imgui.zig`.
 5. Add `<Model>StdDatas.zig` and `<Model>Renderer.zig` modules and wire the store + modules into `AppContext.zig`.
+
+---
+
+## 6. Contributor / Agent Review Checklist
+
+Use this checklist before opening a PR or when asking an agent to review changes:
+
+- [ ] **Coarse events & layering**: No cell-subset notification hooks added to `*Store` or `Module.VTable`; `src/rendering/` primitives (except `IBO` upload helpers) do not import `models/`.
+- [ ] **Data ownership & reuse**: No sparse or module-foreign `CellData`/`PointData` added to models (use `CellSet` or typed `AutoHashMapUnmanaged`); shader/consumer-only buffers live in the consuming module; existing `*StdDatas` slots are reused instead of duplicated; no redundant `set*StdData` after `create*`.
+- [ ] **Strong cell types**: Hash maps and state fields use `SurfaceMesh.Vertex` / `PointCloud.Point` etc. rather than raw `u32`.
+- [ ] **Store sync & propagation**: `store.*DataUpdated` / `*ConnectivityUpdated` are called immediately after mutation and *before* downstream work (e.g., hot-reload); derived attributes synced from upstream `StdDatas` forward values directly without `dataLastUpdate` gating.
+- [ ] **GPU hygiene**: `draw()` calls `store.syncDataVBO(...)` for every bound store-managed attribute; owned `Shader.Parameters`, `IBO`, and `VBO` objects are `deinit()`ed; owned GL buffer creation guards against leaks on re-init.
+- [ ] **Interaction & UI safety**: Mouse buttons are checked explicitly; hover/selection state is cleared in `selectedModelChanged`, key-up, and `*Destroyed`; wheel values are clamped; optional `std_datas` are guarded before unwrapping; UI disable checks match function preconditions; errors are logged via `zgp_log` (not `std.debug.print`).
+- [ ] **Formatting & build**: `zig fmt --check` on touched files, `zig build`, and `zig build test` all pass.

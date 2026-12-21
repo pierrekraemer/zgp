@@ -56,7 +56,7 @@ When `createSurfaceMesh` / `createPointCloud` / `createIncidenceGraph` creates a
 1. It registers the model first (broadcasting `*Created` to listeners).
 2. It uses `inline for` reflection over `*StdData` to allocate every standard data column on the model (named after its field, e.g., `"vertex_position"`) and binds it via `set*StdData` (broadcasting `*StdDataChanged`).
 
-> **Note on `register*` vs. `create*`:** `create*` pre-allocates and binds all standard datas automatically. If you construct a model manually (e.g., via `sm.clone()`) and pass it to `register*`, you must bind its standard datas explicitly via `set*StdData`.
+> **Note on `register*` vs. `create*`:** `create*` pre-allocates and binds all standard datas automatically. Do not redundantly call `set*StdData` for columns `create*` already bound, and reuse existing `*StdDatas` slots (e.g., `PointCloudStdDatas.normal`) instead of creating custom duplicate columns. If you construct a model manually (e.g., via `sm.clone()`) and pass it to `register*`, you must bind its standard datas explicitly via `set*StdData`.
 
 ---
 
@@ -91,6 +91,10 @@ Algorithm / Module mutates SurfaceMesh
 | Standard data slot binding | `store.set*StdData(model, .{ .field = data_or_null })` |
 | Membership of a `SurfaceMesh.CellSet` | `surface_mesh_store.surfaceMeshCellSetUpdated(sm, cell_type, cell_set)` |
 | Anything affecting what appears on screen | `app_ctx.view.requestRedraw()` |
+
+- **Coarse notifications only**: Store update events remain column-level (keyed by `*const DataGen`). Do not add cell-subset notification hooks (e.g., `*DataUpdatedWithCells`) to `*Store` or `Module.VTable`; listeners react at their own granularity (e.g., iterating their own compact subset such as a companion `PointCloud`).
+- **Notify before downstream work**: Call `store.*DataUpdated(...)` / `store.*ConnectivityUpdated(...)` immediately after mutating a model, *before* triggering downstream pipelines (e.g., hot-reload).
+- **Direct propagation for derived data**: When syncing derived attributes from upstream `StdDatas` via `*StdDataChanged` / `*DataUpdated`, forward upstream values directly without gating on `dataLastUpdate`.
 
 ### Event Dispatch Order on Lifecycle Changes
 

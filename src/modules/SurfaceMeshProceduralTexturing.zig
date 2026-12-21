@@ -12,6 +12,7 @@ const c = @import("c");
 const AppContext = @import("../AppContext.zig");
 const Module = @import("Module.zig");
 const SurfaceMesh = @import("../models/surface/SurfaceMesh.zig");
+const PointCloud = @import("../models/point/PointCloud.zig");
 const SurfaceMeshStdData = @import("../models/SurfaceMeshStore.zig").SurfaceMeshStdData;
 const DataGen = @import("../utils/data.zig").DataGen;
 
@@ -55,15 +56,13 @@ const tnb_visu_option = enum {
 const TnBData = struct {
     surface_mesh: *SurfaceMesh,
     parameterization_data: *ParameterizationData,
-    vertex_position: ?SurfaceMesh.VertexData(Vec3f) = null,
-    vertex_ref_dart: ?SurfaceMesh.VertexData(SurfaceMesh.Dart) = null,
-    vertex_ref_edge_vec: ?SurfaceMesh.VertexData(Vec3f) = null,
     procedural_texturing_parameters: ProceduralTexturing.Parameters = undefined,
     scaling_fieldData: ?SurfaceMesh.VertexData(f32) = null,
     rotation_fieldData: ?SurfaceMesh.VertexData(Vec3f) = null,
+    sample_scaling: ?PointCloud.PointData(f32) = null,
+    sample_rotation: ?PointCloud.PointData(Vec3f) = null,
+    sample_ref_direction: ?PointCloud.PointData(Vec3f) = null,
     texture_initialized: bool = false,
-    position_vbo: ?VBO = null,
-    normal_vbo: ?VBO = null,
     draw_texture: bool = true,
     initialized: bool = false,
     exemplar_texture_path: [EXEMPLAR_TEXTURE_PATH_SIZE]u8 = @splat(0),
@@ -73,47 +72,19 @@ const TnBData = struct {
     imgui_screenspace_texture_position_rect_min: Vec2f = .{ -1, -1 },
     imgui_texture_image_size: Vec2f = .{ 200, 200 },
 
-    pub fn init(tbd: *TnBData, vertex_position: SurfaceMesh.CellData(.vertex, Vec3f)) !void {
+    pub fn init(tbd: *TnBData) void {
         tbd.procedural_texturing_parameters = .init();
-        tbd.procedural_texturing_parameters.initFieldTBOBuffer(tbd.parameterization_data.samplesID_per_vertex.data.storage.items.len);
-        tbd.vertex_position = vertex_position;
 
         const s = "squid";
         @memcpy(tbd.exemplar_texture_path[0..s.len], s);
 
-        if (!tbd.initialized) {
-            tbd.vertex_ref_dart, _ = try tbd.surface_mesh.getOrAddData(.vertex, SurfaceMesh.Dart, "vertex_ref_edge");
-            tbd.vertex_ref_edge_vec, _ = try tbd.surface_mesh.getOrAddData(.vertex, Vec3f, "vertex_ref_edge_vec");
-        }
-        try tbd.computeVertexRefDarts();
-        try tbd.computeVertexRefEdgesVec();
         tbd.initialized = true;
     }
 
     pub fn deinit(tbd: *TnBData) void {
         if (tbd.initialized) {
-            tbd.surface_mesh.removeData(tbd.vertex_ref_dart.?);
-            tbd.surface_mesh.removeData(tbd.vertex_ref_edge_vec.?);
             tbd.initialized = false;
-
             tbd.procedural_texturing_parameters.deinit();
-        }
-    }
-
-    fn computeVertexRefDarts(tbd: *TnBData) !void {
-        var v_it = tbd.surface_mesh.vertexIterator();
-        while (v_it.next()) |v| {
-            tbd.vertex_ref_dart.?.valuePtr(v).* = tbd.surface_mesh.dart(v);
-        }
-    }
-
-    fn computeVertexRefEdgesVec(tbd: *TnBData) !void {
-        var v_it = tbd.surface_mesh.vertexIterator();
-        while (v_it.next()) |v| {
-            const pos_a = tbd.vertex_position.?.value(v);
-            const dart_b = tbd.surface_mesh.phi1(tbd.surface_mesh.dart(v));
-            const pos_b = tbd.vertex_position.?.value(tbd.surface_mesh.vertex(dart_b));
-            tbd.vertex_ref_edge_vec.?.valuePtr(v).* = vec.normalized(vec.sub(pos_b, pos_a));
         }
     }
 };
@@ -213,7 +184,7 @@ module: Module = .{
         .surfaceMeshDestroyed = surfaceMeshDestroyed,
         .surfaceMeshStdDataChanged = surfaceMeshStdDataChanged,
         .surfaceMeshDataUpdated = surfaceMeshDataUpdated,
-        .surfaceMeshDataUpdatedWithCells = surfaceMeshDataUpdatedWithCells,
+        .pointCloudDestroyed = pointCloudDestroyed,
         .rightPanel = rightPanel,
         .sdlEvent = sdlEvent,
         .draw = draw,
@@ -225,6 +196,7 @@ surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, TnBData) = .empty,
 pub fn init(smpt: *SurfaceMeshProceduralTexturing, app_ctx: *AppContext) !void {
     smpt.app_ctx = app_ctx;
     try app_ctx.surface_mesh_store.addListener(&smpt.module);
+    try app_ctx.point_cloud_store.addListener(&smpt.module);
 }
 
 pub fn deinit(smpt: *SurfaceMeshProceduralTexturing) void {
@@ -234,7 +206,29 @@ pub fn deinit(smpt: *SurfaceMeshProceduralTexturing) void {
         d.deinit();
     }
     smpt.surface_meshes_data.deinit(smpt.app_ctx.allocator);
+    smpt.app_ctx.point_cloud_store.removeListener(&smpt.module);
     smpt.app_ctx.surface_mesh_store.removeListener(&smpt.module);
+}
+
+/// Part of the Module interface.
+/// Clear sample PointData handles if a mesh's samples PointCloud is destroyed.
+pub fn pointCloudDestroyed(m: *Module, point_cloud: *PointCloud) void {
+    const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
+    var data_it = smpt.surface_meshes_data.valueIterator();
+    while (data_it.next()) |tnb_data| {
+        if (tnb_data.parameterization_data.samples == point_cloud) {
+            tnb_data.sample_scaling = null;
+            tnb_data.sample_rotation = null;
+            tnb_data.sample_ref_direction = null;
+            if (tnb_data.initialized) {
+                tnb_data.procedural_texturing_parameters.scaling_tile_vbo = null;
+                tnb_data.procedural_texturing_parameters.rotation_tile_vbo = null;
+                tnb_data.procedural_texturing_parameters.dir_ref_tile_vbo = null;
+                tnb_data.procedural_texturing_parameters.normal_samples_vbo = null;
+                tnb_data.procedural_texturing_parameters.samples_texture_position_vbo = null;
+            }
+        }
+    }
 }
 
 /// Part of the Module interface.
@@ -246,30 +240,120 @@ pub fn surfaceMeshStdDataChanged(
 ) void {
     const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
     const p = smpt.surface_meshes_data.getPtr(surface_mesh) orelse return;
+    if (!p.initialized) return;
     switch (std_data) {
         .vertex_position => |maybe_vertex_position| {
             if (maybe_vertex_position) |vertex_position| {
-
-                // if TnB data is not initialized, we save the vertex position VBO in the module to properly assign it at the parameters init
                 const position_vbo: VBO = smpt.app_ctx.surface_mesh_store.dataVBO(vertex_position.gen());
-                if (p.initialized) {
-                    p.procedural_texturing_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
-                } else p.position_vbo = position_vbo;
+                p.procedural_texturing_parameters.vertices_position_vbo = position_vbo;
+                p.procedural_texturing_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
             } else {
+                p.procedural_texturing_parameters.vertices_position_vbo = null;
                 p.procedural_texturing_parameters.unsetVertexAttribArray(.position);
             }
         },
         .vertex_normal => |maybe_vertex_normal| {
-            if (maybe_vertex_normal) |vertex_normal| {
-                // if TnB data is not initialized, we save the normal position VBO in the module to properly assign it at the parameters init
-                const normal_vbo: VBO = smpt.app_ctx.surface_mesh_store.dataVBO(vertex_normal.gen());
-                if (p.initialized) {
-                    p.procedural_texturing_parameters.vertices_normal_vbo = normal_vbo;
-                } else p.normal_vbo = normal_vbo;
+            p.procedural_texturing_parameters.vertices_normal_vbo = if (maybe_vertex_normal) |vn|
+                smpt.app_ctx.surface_mesh_store.dataVBO(vn.gen())
+            else
+                null;
+        },
+        .vertex_tangent_basis => |maybe_tangent_basis| {
+            if (maybe_tangent_basis) |tb| {
+                const tb_vbo: VBO = smpt.app_ctx.surface_mesh_store.dataVBO(tb.gen());
+                p.procedural_texturing_parameters.setVertexAttribArray(.edge_ref, tb_vbo, @sizeOf([2]Vec3f), 0);
+            } else {
+                p.procedural_texturing_parameters.unsetVertexAttribArray(.edge_ref);
             }
+            smpt.syncSampleRefDirections(surface_mesh, p);
         },
         else => return, // Ignore other standard data changes
     }
+}
+
+fn ensureSamplePointDatas(smpt: *SurfaceMeshProceduralTexturing, tnb_data: *TnBData) void {
+    const pd = tnb_data.parameterization_data;
+    const samples = pd.samples orelse return;
+    const pc_store = &smpt.app_ctx.point_cloud_store;
+
+    if (tnb_data.sample_scaling == null) {
+        const data, const created = samples.getOrAddData(f32, "pt_scaling") catch |err| {
+            zgp_log.err("Failed to get or add pt_scaling sample data: {}", .{err});
+            return;
+        };
+        if (created) {
+            data.data.fill(0.0);
+            pc_store.pointCloudDataUpdated(samples, f32, data);
+        }
+        tnb_data.sample_scaling = data;
+    }
+    if (tnb_data.sample_rotation == null) {
+        const data, const created = samples.getOrAddData(Vec3f, "pt_rotation") catch |err| {
+            zgp_log.err("Failed to get or add pt_rotation sample data: {}", .{err});
+            return;
+        };
+        if (created) {
+            data.data.fill(vec.zero(Vec3f));
+            pc_store.pointCloudDataUpdated(samples, Vec3f, data);
+        }
+        tnb_data.sample_rotation = data;
+    }
+    if (tnb_data.sample_ref_direction == null) {
+        const data, const created = samples.getOrAddData(Vec3f, "pt_ref_direction") catch |err| {
+            zgp_log.err("Failed to get or add pt_ref_direction sample data: {}", .{err});
+            return;
+        };
+        if (created) {
+            data.data.fill(vec.zero(Vec3f));
+            pc_store.pointCloudDataUpdated(samples, Vec3f, data);
+        }
+        tnb_data.sample_ref_direction = data;
+    }
+
+    const pc_info = pc_store.pointCloudInfo(samples);
+    tnb_data.procedural_texturing_parameters.scaling_tile_vbo = pc_store.dataVBO(tnb_data.sample_scaling.?.gen());
+    tnb_data.procedural_texturing_parameters.rotation_tile_vbo = pc_store.dataVBO(tnb_data.sample_rotation.?.gen());
+    tnb_data.procedural_texturing_parameters.dir_ref_tile_vbo = pc_store.dataVBO(tnb_data.sample_ref_direction.?.gen());
+    tnb_data.procedural_texturing_parameters.normal_samples_vbo = pc_store.dataVBO(pc_info.std_datas.normal.?.gen());
+    tnb_data.procedural_texturing_parameters.samples_texture_position_vbo = pc_store.dataVBO(pd.samples_texture_position.gen());
+}
+
+fn syncSampleFieldData(
+    smpt: *SurfaceMeshProceduralTexturing,
+    pd: *const ParameterizationData,
+    comptime T: type,
+    dst: ?PointCloud.PointData(T),
+    src_field: ?SurfaceMesh.VertexData(T),
+) void {
+    const samples = pd.samples orelse return;
+    const sample_data = dst orelse return;
+    sample_data.data.fill(std.mem.zeroes(T));
+    if (src_field) |field| {
+        var point_it = samples.pointIterator();
+        while (point_it.next()) |sample| {
+            sample_data.valuePtr(sample).* = pd.sample_surface_point.value(sample).readData(T, .vertex, field);
+        }
+    }
+    smpt.app_ctx.point_cloud_store.pointCloudDataUpdated(samples, T, sample_data);
+}
+
+fn syncSampleRefDirections(
+    smpt: *SurfaceMeshProceduralTexturing,
+    sm: *SurfaceMesh,
+    tnb_data: *TnBData,
+) void {
+    const pd = tnb_data.parameterization_data;
+    const samples = pd.samples orelse return;
+    const sample_ref_direction = tnb_data.sample_ref_direction orelse return;
+    const vertex_tangent_basis = smpt.app_ctx.surface_mesh_store.surfaceMeshInfo(sm).std_datas.vertex_tangent_basis;
+    sample_ref_direction.data.fill(vec.zero(Vec3f));
+    if (vertex_tangent_basis) |tb| {
+        var point_it = samples.pointIterator();
+        while (point_it.next()) |sample| {
+            sample_ref_direction.valuePtr(sample).* = tb.value(pd.sampleVertex(sample))[0];
+        }
+    }
+    smpt.app_ctx.point_cloud_store.pointCloudDataUpdated(samples, Vec3f, sample_ref_direction);
 }
 
 /// Part of the Module interface.
@@ -277,33 +361,37 @@ pub fn surfaceMeshStdDataChanged(
 pub fn surfaceMeshDataUpdated(
     m: *Module,
     surface_mesh: *SurfaceMesh,
-    _: SurfaceMesh.CellType,
+    cell_type: SurfaceMesh.CellType,
     data_gen: *const DataGen,
 ) void {
     const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
     const tnb_data = smpt.surface_meshes_data.getPtr(surface_mesh) orelse return;
-    if (tnb_data.parameterization_data.uv_computed and tnb_data.parameterization_data.triangle_uvs.gen() == data_gen) {
-        tnb_data.procedural_texturing_parameters.face_triangle_uvs = smpt.app_ctx.surface_mesh_store.dataVBO(tnb_data.parameterization_data.triangle_uvs.gen());
+    if (!tnb_data.initialized) return;
+    const pd = tnb_data.parameterization_data;
+    if (pd.uv_computed and pd.triangle_uvs.gen() == data_gen) {
+        tnb_data.procedural_texturing_parameters.face_triangle_uvs = smpt.app_ctx.surface_mesh_store.dataVBO(pd.triangle_uvs.gen());
+        smpt.ensureSamplePointDatas(tnb_data);
+        smpt.syncSampleRefDirections(surface_mesh, tnb_data);
+        smpt.syncSampleFieldData(pd, f32, tnb_data.sample_scaling, tnb_data.scaling_fieldData);
+        smpt.syncSampleFieldData(pd, Vec3f, tnb_data.sample_rotation, tnb_data.rotation_fieldData);
+        return;
     }
-}
-
-/// we create a TBO to store a scaling value (f32) for each sample
-/// since scaling field is store at vertex and samples ID at faces we have
-/// to get sample ID from vertex by searching similar sampleID in incident faces
-/// For now, we make the assumption that only samples are in arraylist cells
-pub fn surfaceMeshDataUpdatedWithCells(m: *Module, surface_mesh: *SurfaceMesh, cell_type: SurfaceMesh.CellType, data_gen: *const DataGen, cells: std.ArrayList(u32)) void {
-    const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
-    const tnb_data = smpt.surface_meshes_data.getPtr(surface_mesh) orelse return;
     if (cell_type != .vertex) return;
 
     if (tnb_data.scaling_fieldData) |field| {
         if (field.gen() == data_gen) {
-            tnb_data.procedural_texturing_parameters.tbo_scaling_tile.updateFieldTBO(cells, tnb_data.parameterization_data.samplesID_per_vertex, f32, field);
+            smpt.syncSampleFieldData(pd, f32, tnb_data.sample_scaling, field);
         }
     }
     if (tnb_data.rotation_fieldData) |field| {
         if (field.gen() == data_gen) {
-            tnb_data.procedural_texturing_parameters.tbo_rotation_tile.updateFieldTBO(cells, tnb_data.parameterization_data.samplesID_per_vertex, Vec3f, field);
+            smpt.syncSampleFieldData(pd, Vec3f, tnb_data.sample_rotation, field);
+        }
+    }
+    const sm_info = smpt.app_ctx.surface_mesh_store.surfaceMeshInfo(surface_mesh);
+    if (sm_info.std_datas.vertex_tangent_basis) |tb| {
+        if (tb.gen() == data_gen) {
+            smpt.syncSampleRefDirections(surface_mesh, tnb_data);
         }
     }
 }
@@ -330,17 +418,6 @@ pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     _ = smpt.surface_meshes_data.remove(surface_mesh);
 }
 
-fn setSurfaceMeshVectorData(smpt: *SurfaceMeshProceduralTexturing, surface_mesh: *SurfaceMesh, vertex_vector: ?SurfaceMesh.CellData(.vertex, Vec3f)) void {
-    const p = smpt.surface_meshes_data.getPtr(surface_mesh) orelse return;
-    if (vertex_vector) |v| {
-        p.vertex_ref_edge_vec = vertex_vector;
-        const vector_vbo = smpt.app_ctx.surface_mesh_store.dataVBO(v.gen());
-        p.procedural_texturing_parameters.setVertexAttribArray(.edge_ref, vector_vbo, 0, 0);
-        p.procedural_texturing_parameters.edge_ref_vbo = vector_vbo;
-        smpt.app_ctx.view.requestRedraw();
-    }
-}
-
 fn loadShaderSource(io: std.Io, path: []const u8, buf: []u8) ![:0]u8 {
     const file = try std.Io.Dir.readFile(std.Io.Dir.cwd(), io, path, buf);
 
@@ -352,19 +429,22 @@ fn loadShaderSource(io: std.Io, path: []const u8, buf: []u8) ![:0]u8 {
 pub fn initializeData(smpt: *SurfaceMeshProceduralTexturing, sm: *SurfaceMesh) !void {
     const info = smpt.app_ctx.surface_mesh_store.surfaceMeshInfo(sm);
     const tnb_data = smpt.surface_meshes_data.getPtr(sm).?;
-    try tnb_data.init(info.std_datas.vertex_position.?);
+    tnb_data.init();
 
-    // We assign VBOs stored in module before parameters init
-    tnb_data.procedural_texturing_parameters.vertices_position_vbo = tnb_data.position_vbo;
-    tnb_data.procedural_texturing_parameters.setVertexAttribArray(.position, tnb_data.position_vbo.?, 0, 0);
-    smpt.setSurfaceMeshVectorData(sm, .{ .data = tnb_data.vertex_ref_edge_vec.?.data });
-    tnb_data.procedural_texturing_parameters.vertices_normal_vbo = tnb_data.normal_vbo.?;
+    const sm_store = &smpt.app_ctx.surface_mesh_store;
+    const position_vbo = sm_store.dataVBO(info.std_datas.vertex_position.?.gen());
+    tnb_data.procedural_texturing_parameters.vertices_position_vbo = position_vbo;
+    tnb_data.procedural_texturing_parameters.setVertexAttribArray(.position, position_vbo, 0, 0);
+    const tb_vbo = sm_store.dataVBO(info.std_datas.vertex_tangent_basis.?.gen());
+    tnb_data.procedural_texturing_parameters.setVertexAttribArray(.edge_ref, tb_vbo, @sizeOf([2]Vec3f), 0);
+    tnb_data.procedural_texturing_parameters.vertices_normal_vbo = sm_store.dataVBO(info.std_datas.vertex_normal.?.gen());
 
     const triangle_uvs_data = tnb_data.parameterization_data.triangle_uvs;
     tnb_data.procedural_texturing_parameters.face_triangle_uvs = smpt.app_ctx.surface_mesh_store.dataVBO(triangle_uvs_data.gen());
-    tnb_data.procedural_texturing_parameters.dir_ref_tile_vbo = smpt.app_ctx.point_cloud_store.dataVBO(tnb_data.parameterization_data.ref_direction_per_sample.gen());
-    tnb_data.procedural_texturing_parameters.normal_samples_vbo = smpt.app_ctx.point_cloud_store.dataVBO(tnb_data.parameterization_data.normal_per_sample.gen());
-    tnb_data.procedural_texturing_parameters.samples_texture_position_vbo = smpt.app_ctx.point_cloud_store.dataVBO(tnb_data.parameterization_data.samples_texture_position.gen());
+    smpt.ensureSamplePointDatas(tnb_data);
+    smpt.syncSampleRefDirections(sm, tnb_data);
+    smpt.syncSampleFieldData(tnb_data.parameterization_data, f32, tnb_data.sample_scaling, tnb_data.scaling_fieldData);
+    smpt.syncSampleFieldData(tnb_data.parameterization_data, Vec3f, tnb_data.sample_rotation, tnb_data.rotation_fieldData);
 }
 
 pub fn initializeTexture(smpt: *SurfaceMeshProceduralTexturing, sm: *SurfaceMesh) !void {
@@ -438,7 +518,11 @@ pub fn rightPanel(m: *Module) void {
 
     const info = sm_store.surfaceMeshInfo(sm);
     const tnb_data = smpt.surface_meshes_data.getPtr(sm).?;
-    const disabled = info.std_datas.vertex_position == null or info.std_datas.vertex_normal == null or !tnb_data.parameterization_data.uv_computed;
+    const disabled =
+        info.std_datas.vertex_position == null or
+        info.std_datas.vertex_normal == null or
+        info.std_datas.vertex_tangent_basis == null or
+        !tnb_data.parameterization_data.uv_computed;
     if (disabled) {
         c.ImGui_BeginDisabled(true);
     }
@@ -449,7 +533,8 @@ pub fn rightPanel(m: *Module) void {
         imgui_utils.tooltip(
             \\ Following data should be available:
             \\ - std vertex_position
-            \\ - std face_normal
+            \\ - std vertex_normal
+            \\ - std vertex_tangent_basis
             \\ - triangle UVs from Surface Mesh Parametrization module
         );
         c.ImGui_EndDisabled();
@@ -538,51 +623,52 @@ pub fn rightPanel(m: *Module) void {
                         const pd = tnb_data.parameterization_data;
                         const selected_surface_vertex = pd.surface_mesh.vertex(pd.sample_surface_point.value(selected_sample).type.vertex);
                         if (patchUvAtSurfaceVertex(pd, selected_sample, selected_surface_vertex)) |selected_patch_uv| {
-                            const vertex = pd.sample_ssm_vertex.value(selected_sample);
-                            var dart_it = samples_surface_mesh.vertexDartIterator(samples_surface_mesh.dart(vertex));
-                            while (dart_it.next()) |dart| {
-                                if (samples_surface_mesh.isBoundaryDart(dart)) continue;
-                                drawShortestSampleEdgePath(
-                                    draw_list,
-                                    pd,
-                                    selected_sample,
-                                    samples_surface_mesh.edge(dart),
-                                    selected_patch_uv,
-                                    texture_position,
-                                    tnb_data.procedural_texturing_parameters.scale_tex_coords,
-                                    tnb_data.imgui_screenspace_texture_position_rect_min,
-                                    image_size,
-                                );
-                                drawShortestSampleEdgePath(
-                                    draw_list,
-                                    pd,
-                                    selected_sample,
-                                    samples_surface_mesh.edge(samples_surface_mesh.phi1(dart)),
-                                    selected_patch_uv,
-                                    texture_position,
-                                    tnb_data.procedural_texturing_parameters.scale_tex_coords,
-                                    tnb_data.imgui_screenspace_texture_position_rect_min,
-                                    image_size,
-                                );
-                            }
+                            if (pd.sampleSsmVertex(selected_sample)) |vertex| {
+                                var dart_it = samples_surface_mesh.vertexDartIterator(samples_surface_mesh.dart(vertex));
+                                while (dart_it.next()) |dart| {
+                                    if (samples_surface_mesh.isBoundaryDart(dart)) continue;
+                                    drawShortestSampleEdgePath(
+                                        draw_list,
+                                        pd,
+                                        selected_sample,
+                                        samples_surface_mesh.edge(dart),
+                                        selected_patch_uv,
+                                        texture_position,
+                                        tnb_data.procedural_texturing_parameters.scale_tex_coords,
+                                        tnb_data.imgui_screenspace_texture_position_rect_min,
+                                        image_size,
+                                    );
+                                    drawShortestSampleEdgePath(
+                                        draw_list,
+                                        pd,
+                                        selected_sample,
+                                        samples_surface_mesh.edge(samples_surface_mesh.phi1(dart)),
+                                        selected_patch_uv,
+                                        texture_position,
+                                        tnb_data.procedural_texturing_parameters.scale_tex_coords,
+                                        tnb_data.imgui_screenspace_texture_position_rect_min,
+                                        image_size,
+                                    );
+                                }
 
-                            dart_it.reset();
-                            while (dart_it.next()) |dart| {
-                                if (samples_surface_mesh.isBoundaryDart(dart)) continue;
-                                const neighbor_vertex = samples_surface_mesh.vertex(samples_surface_mesh.phi1(dart));
-                                const neighbor_sample = pd.ssm_vertex_sample.value(neighbor_vertex);
-                                const surface_vertex = pd.surface_mesh.vertex(pd.sample_surface_point.value(neighbor_sample).type.vertex);
-                                const neighbor_position = texturePreviewPosition(
-                                    pd,
-                                    selected_sample,
-                                    surface_vertex,
-                                    selected_patch_uv,
-                                    texture_position,
-                                    tnb_data.procedural_texturing_parameters.scale_tex_coords,
-                                    tnb_data.imgui_screenspace_texture_position_rect_min,
-                                    image_size,
-                                ) orelse continue;
-                                c.ImDrawList_AddCircleFilled(draw_list, neighbor_position, 5, 0xFFFF0000, 0);
+                                dart_it.reset();
+                                while (dart_it.next()) |dart| {
+                                    if (samples_surface_mesh.isBoundaryDart(dart)) continue;
+                                    const neighbor_vertex = samples_surface_mesh.vertex(samples_surface_mesh.phi1(dart));
+                                    const neighbor_sample = pd.ssm_vertex_sample.value(neighbor_vertex);
+                                    const surface_vertex = pd.surface_mesh.vertex(pd.sample_surface_point.value(neighbor_sample).type.vertex);
+                                    const neighbor_position = texturePreviewPosition(
+                                        pd,
+                                        selected_sample,
+                                        surface_vertex,
+                                        selected_patch_uv,
+                                        texture_position,
+                                        tnb_data.procedural_texturing_parameters.scale_tex_coords,
+                                        tnb_data.imgui_screenspace_texture_position_rect_min,
+                                        image_size,
+                                    ) orelse continue;
+                                    c.ImDrawList_AddCircleFilled(draw_list, neighbor_position, 5, 0xFFFF0000, 0);
+                                }
                             }
                         }
                     }
@@ -690,18 +776,12 @@ pub fn rightPanel(m: *Module) void {
                 .unchanged => {},
                 .cleared => {
                     tnb_data.scaling_fieldData = null;
-                    tnb_data.procedural_texturing_parameters.tbo_scaling_tile.clearBuffer();
+                    smpt.syncSampleFieldData(tnb_data.parameterization_data, f32, tnb_data.sample_scaling, null);
                     smpt.app_ctx.view.requestRedraw();
                 },
                 .changed => |field| {
                     tnb_data.scaling_fieldData = field;
-                    var cell_list: std.ArrayList(u32) = .empty;
-                    defer cell_list.deinit(smpt.app_ctx.allocator);
-                    var cell_iterator = sm.vertexIterator();
-                    while (cell_iterator.next()) |v| {
-                        cell_list.append(smpt.app_ctx.allocator, v.index) catch unreachable;
-                    }
-                    tnb_data.procedural_texturing_parameters.tbo_scaling_tile.updateFieldTBO(cell_list, tnb_data.parameterization_data.samplesID_per_vertex, f32, field);
+                    smpt.syncSampleFieldData(tnb_data.parameterization_data, f32, tnb_data.sample_scaling, field);
                     smpt.app_ctx.view.requestRedraw();
                 },
             }
@@ -714,18 +794,12 @@ pub fn rightPanel(m: *Module) void {
                 .unchanged => {},
                 .cleared => {
                     tnb_data.rotation_fieldData = null;
-                    tnb_data.procedural_texturing_parameters.tbo_rotation_tile.clearBuffer();
+                    smpt.syncSampleFieldData(tnb_data.parameterization_data, Vec3f, tnb_data.sample_rotation, null);
                     smpt.app_ctx.view.requestRedraw();
                 },
                 .changed => |field| {
                     tnb_data.rotation_fieldData = field;
-                    var cell_list: std.ArrayList(u32) = .empty;
-                    defer cell_list.deinit(smpt.app_ctx.allocator);
-                    var cell_iterator = sm.vertexIterator();
-                    while (cell_iterator.next()) |v| {
-                        cell_list.append(smpt.app_ctx.allocator, v.index) catch unreachable;
-                    }
-                    tnb_data.procedural_texturing_parameters.tbo_rotation_tile.updateFieldTBO(cell_list, tnb_data.parameterization_data.samplesID_per_vertex, Vec3f, field);
+                    smpt.syncSampleFieldData(tnb_data.parameterization_data, Vec3f, tnb_data.sample_rotation, field);
                     smpt.app_ctx.view.requestRedraw();
                 },
             }
@@ -790,11 +864,20 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
             const attrs = &store.surfaceMeshInfo(sm).std_datas;
             store.syncDataVBO(.vertex, Vec3f, attrs.vertex_position orelse continue);
             store.syncDataVBO(.vertex, Vec3f, attrs.vertex_normal orelse continue);
-            store.syncDataVBO(.vertex, Vec3f, p.vertex_ref_edge_vec orelse continue);
+            store.syncDataVBO(.vertex, [2]Vec3f, attrs.vertex_tangent_basis orelse continue);
             store.syncDataVBO(.face, TriangleUVs, pd.triangle_uvs);
-            smpt.app_ctx.point_cloud_store.syncDataVBO(Vec3f, pd.ref_direction_per_sample);
-            smpt.app_ctx.point_cloud_store.syncDataVBO(Vec3f, pd.normal_per_sample);
-            smpt.app_ctx.point_cloud_store.syncDataVBO(Vec2f, pd.samples_texture_position);
+            const samples = pd.samples orelse continue;
+            const pc_store = &smpt.app_ctx.point_cloud_store;
+            const sample_scaling = p.sample_scaling orelse continue;
+            const sample_rotation = p.sample_rotation orelse continue;
+            const sample_ref_direction = p.sample_ref_direction orelse continue;
+            pc_store.syncDataVBO(f32, sample_scaling);
+            pc_store.syncDataVBO(Vec3f, sample_rotation);
+            pc_store.syncDataVBO(Vec3f, sample_ref_direction);
+            if (pc_store.pointCloudInfo(samples).std_datas.normal) |sample_normal| {
+                pc_store.syncDataVBO(Vec3f, sample_normal);
+            }
+            pc_store.syncDataVBO(Vec2f, pd.samples_texture_position);
             p.procedural_texturing_parameters.view_matrix = @bitCast(view_matrix);
             p.procedural_texturing_parameters.projection_matrix = @bitCast(projection_matrix);
             p.procedural_texturing_parameters.draw(smpt.app_ctx.surface_mesh_store.primitiveIBO(sm, .triangles));
