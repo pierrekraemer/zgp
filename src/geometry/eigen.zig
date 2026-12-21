@@ -7,8 +7,6 @@ const vec = @import("vec.zig");
 const Vec3d = vec.Vec3d;
 const Vec4d = vec.Vec4d;
 const mat = @import("mat.zig");
-const Mat2f = mat.Mat2f;
-const Mat3f = mat.Mat3f;
 const Mat3d = mat.Mat3d;
 const Mat4d = mat.Mat4d;
 const Mat2d = mat.Mat2d;
@@ -50,39 +48,11 @@ pub fn eigenSolver(m: Mat3d) struct { Vec3d, Mat3d } {
     return .{ evals, evecs };
 }
 
-pub fn computeEigenValuesAndEigenVectors2d(m: *const Mat2d, eigenvectors: *Mat2d, eigenvalues: *Mat2d) void {
-    c.ceigen_computeEigenValuesAndEigenVectors2d(@ptrCast(m), @ptrCast(eigenvectors), @ptrCast(eigenvalues));
-}
-
-pub fn computeEigenValuesAndEigenVectors3d(m: *const Mat3d, eigenvectors: *Mat3d, eigenvalues: *Mat3d) void {
-    c.ceigen_computeEigenValuesAndEigenVectors3d(@ptrCast(m), @ptrCast(eigenvectors), @ptrCast(eigenvalues));
-}
-
-pub fn computeLogOnEigenValues2d(m: *const Mat2d, out: *Mat2d) void {
-    c.ceigen_computeLogOnEigenValues2d(@ptrCast(m), @ptrCast(out));
-}
-
 pub fn svd3d(m: Mat3d) struct { Mat3d, Vec3d, Mat3d } {
     var U: Mat3d = undefined;
     var S: Vec3d = undefined;
     var V: Mat3d = undefined;
     c.ceigen_svd3d(@ptrCast(@constCast(&m)), @ptrCast(&U), @ptrCast(&S), @ptrCast(&V));
-    return .{ U, S, V };
-}
-
-pub fn computeJacobiSVD2D(M: Mat2d) struct { Mat2d, Mat2d, Mat2d } {
-    var U: Mat2d = undefined;
-    var S: Mat2d = undefined;
-    var V: Mat2d = undefined;
-    c.ceigen_computeJacobiSVD2d(@ptrCast(@constCast(&M)), @ptrCast(&U), @ptrCast(&S), @ptrCast(&V));
-    return .{ U, S, V };
-}
-
-pub fn computeJacobiSVD3D(M: Mat3d) struct { Mat3d, Mat3d, Mat3d } {
-    var U: Mat3d = undefined;
-    var S: Mat3d = undefined;
-    var V: Mat3d = undefined;
-    c.ceigen_computeJacobiSVD3d(@ptrCast(@constCast(&M)), @ptrCast(&U), @ptrCast(&S), @ptrCast(&V));
     return .{ U, S, V };
 }
 

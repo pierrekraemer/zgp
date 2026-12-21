@@ -111,9 +111,13 @@ pub fn computeFaceDistortions(
         };
 
         const Fd = mat.cast(f64, F);
-        const S_svd, const V, _ = eigen.computeJacobiSVD3D(Fd);
-        const Vt = mat.transpose(V);
-        const S_mat = mat.mul(V, mat.mul(S_svd, Vt));
+        _, const S_svd, const V = eigen.svd3d(Fd);
+        const VS: Mat3d = .{
+            vec.mulScalar(V[0], S_svd[0]),
+            vec.mulScalar(V[1], S_svd[1]),
+            vec.mulScalar(V[2], S_svd[2]),
+        };
+        const S_mat = mat.mul(VS, mat.transpose(V));
         result[patch] = .{
             .{ @floatCast(S_mat[0][0]), @floatCast(S_mat[0][1]) },
             .{ @floatCast(S_mat[1][0]), @floatCast(S_mat[1][1]) },

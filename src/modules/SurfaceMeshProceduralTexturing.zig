@@ -815,7 +815,6 @@ pub fn rightPanel(m: *Module) void {
             c.ImGui_SeparatorText("Fields");
 
             c.ImGui_Text("Scalar field:");
-            c.ImGui_SameLine();
             c.ImGui_PushID("scaling field");
             switch (imgui_utils.surfaceMeshCellDataComboBox(sm, .vertex, f32, tnb_data.scaling_fieldData)) {
                 .unchanged => {},
@@ -833,7 +832,6 @@ pub fn rightPanel(m: *Module) void {
             c.ImGui_PopID();
 
             c.ImGui_Text("Rotation field:");
-            c.ImGui_SameLine();
             c.ImGui_PushID("rotation field");
             switch (imgui_utils.surfaceMeshCellDataComboBox(sm, .vertex, Vec3f, tnb_data.rotation_fieldData)) {
                 .unchanged => {},
