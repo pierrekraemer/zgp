@@ -89,7 +89,7 @@ module: Module = .{
         .rightPanel = rightPanel,
     },
 },
-surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, SelectionData) = .empty,
+surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, *SelectionData) = .empty,
 
 selecting: bool = false,
 hovered_cell_index: ?u32 = null,
@@ -104,8 +104,10 @@ pub fn init(sms: *SurfaceMeshSelection, app_ctx: *AppContext) !void {
 
 pub fn deinit(sms: *SurfaceMeshSelection) void {
     var smdata_it = sms.surface_meshes_data.valueIterator();
-    while (smdata_it.next()) |sd| {
+    while (smdata_it.next()) |sd_ptr| {
+        const sd = sd_ptr.*;
         sd.deinit();
+        sms.app_ctx.allocator.destroy(sd);
     }
     sms.surface_meshes_data.deinit(sms.app_ctx.allocator);
     sms.hovered_cell_ibo.deinit();
@@ -116,8 +118,15 @@ pub fn deinit(sms: *SurfaceMeshSelection) void {
 /// Create and store a SelectionData for the created SurfaceMesh.
 pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const sms: *SurfaceMeshSelection = @alignCast(@fieldParentPtr("module", m));
-    sms.surface_meshes_data.put(sms.app_ctx.allocator, surface_mesh, SelectionData.init()) catch |err| {
-        std.debug.print("Failed to store SelectionData for new SurfaceMesh: {}\n", .{err});
+    const sd = sms.app_ctx.allocator.create(SelectionData) catch |err| {
+        zgp_log.err("Failed to allocate SelectionData for new SurfaceMesh: {}", .{err});
+        return;
+    };
+    sd.* = SelectionData.init();
+    sms.surface_meshes_data.put(sms.app_ctx.allocator, surface_mesh, sd) catch |err| {
+        sd.deinit();
+        sms.app_ctx.allocator.destroy(sd);
+        zgp_log.err("Failed to store SelectionData for new SurfaceMesh: {}", .{err});
         return;
     };
 }
@@ -126,9 +135,10 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
 /// Remove the SelectionData associated to the destroyed SurfaceMesh.
 pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const sms: *SurfaceMeshSelection = @alignCast(@fieldParentPtr("module", m));
-    const sd = sms.surface_meshes_data.getPtr(surface_mesh) orelse return;
-    sd.deinit();
-    _ = sms.surface_meshes_data.remove(surface_mesh);
+    if (sms.surface_meshes_data.fetchRemove(surface_mesh)) |kv| {
+        kv.value.deinit();
+        sms.app_ctx.allocator.destroy(kv.value);
+    }
 }
 
 /// Part of the Module interface.
@@ -139,7 +149,7 @@ pub fn surfaceMeshStdDataChanged(
     std_data: SurfaceMeshStdData,
 ) void {
     const sms: *SurfaceMeshSelection = @alignCast(@fieldParentPtr("module", m));
-    const sd = sms.surface_meshes_data.getPtr(surface_mesh) orelse return;
+    const sd = sms.surface_meshes_data.get(surface_mesh) orelse return;
     switch (std_data) {
         .vertex_position => |maybe_vertex_position| {
             if (maybe_vertex_position) |vertex_position| {
@@ -174,7 +184,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
     // only draw selection for the currently selected SurfaceMesh & CellSet
     if (sms.app_ctx.selected_model.modelType() != .surface_mesh) return;
     const sm = sms.app_ctx.selected_model.surface_mesh;
-    const sd = sms.surface_meshes_data.getPtr(sm).?;
+    const sd = sms.surface_meshes_data.get(sm).?;
 
     switch (sd.selecting_cell_type) {
         .vertex => if (sd.selected_vertex_set == null) return,
@@ -296,7 +306,7 @@ pub fn sdlEvent(m: *Module, event: *const c.SDL_Event) bool {
 
     assert(sms.app_ctx.selected_model.modelType() == .surface_mesh);
     const sm = sms.app_ctx.selected_model.surface_mesh;
-    const sd = sms.surface_meshes_data.getPtr(sm).?;
+    const sd = sms.surface_meshes_data.get(sm).?;
 
     switch (sd.selecting_cell_type) {
         .vertex => if (sd.selected_vertex_set == null) return false,
@@ -518,7 +528,7 @@ pub fn rightPanel(m: *Module) void {
     assert(sms.app_ctx.selected_model.modelType() == .surface_mesh);
     const sm = sms.app_ctx.selected_model.surface_mesh;
     const info = sm_store.surfaceMeshInfo(sm);
-    const sd = sms.surface_meshes_data.getPtr(sm).?;
+    const sd = sms.surface_meshes_data.get(sm).?;
 
     const UiData = struct {
         var cell_set_name_buf: [32]u8 = @splat(0);

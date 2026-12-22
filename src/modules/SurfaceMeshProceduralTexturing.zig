@@ -56,6 +56,7 @@ const tnb_visu_option = enum {
 const TnBData = struct {
     surface_mesh: *SurfaceMesh,
     parameterization_data: *ParameterizationData,
+    samples: ?*PointCloud = null,
     procedural_texturing_parameters: ProceduralTexturing.Parameters = undefined,
     corrected_uvs: ?SurfaceMesh.FaceData([3][3]Vec2f) = null,
     scaling_fieldData: ?SurfaceMesh.VertexData(f32) = null,
@@ -191,7 +192,7 @@ module: Module = .{
         .draw = draw,
     },
 },
-surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, TnBData) = .empty,
+surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, *TnBData) = .empty,
 
 /// Modules are default-constructed in AppContext init function, and then initialized in AppContext wireUp function.
 pub fn init(smpt: *SurfaceMeshProceduralTexturing, app_ctx: *AppContext) !void {
@@ -201,10 +202,11 @@ pub fn init(smpt: *SurfaceMeshProceduralTexturing, app_ctx: *AppContext) !void {
 }
 
 pub fn deinit(smpt: *SurfaceMeshProceduralTexturing) void {
-    var data_it = smpt.surface_meshes_data.iterator();
-    while (data_it.next()) |entry| {
-        var d = entry.value_ptr.*;
+    var data_it = smpt.surface_meshes_data.valueIterator();
+    while (data_it.next()) |d_ptr| {
+        const d = d_ptr.*;
         d.deinit();
+        smpt.app_ctx.allocator.destroy(d);
     }
     smpt.surface_meshes_data.deinit(smpt.app_ctx.allocator);
     smpt.app_ctx.point_cloud_store.removeListener(&smpt.module);
@@ -216,8 +218,10 @@ pub fn deinit(smpt: *SurfaceMeshProceduralTexturing) void {
 pub fn pointCloudDestroyed(m: *Module, point_cloud: *PointCloud) void {
     const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
     var data_it = smpt.surface_meshes_data.valueIterator();
-    while (data_it.next()) |tnb_data| {
-        if (tnb_data.parameterization_data.samples == point_cloud) {
+    while (data_it.next()) |tnb_data_ptr| {
+        const tnb_data = tnb_data_ptr.*;
+        if (tnb_data.samples == point_cloud) {
+            tnb_data.samples = null;
             tnb_data.sample_scaling = null;
             tnb_data.sample_rotation = null;
             tnb_data.sample_ref_direction = null;
@@ -240,7 +244,7 @@ pub fn surfaceMeshStdDataChanged(
     std_data: SurfaceMeshStdData,
 ) void {
     const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
-    const p = smpt.surface_meshes_data.getPtr(surface_mesh) orelse return;
+    const p = smpt.surface_meshes_data.get(surface_mesh) orelse return;
     if (!p.initialized) return;
     switch (std_data) {
         .vertex_position => |maybe_vertex_position| {
@@ -280,6 +284,7 @@ pub fn surfaceMeshStdDataChanged(
 fn ensureSamplePointDatas(smpt: *SurfaceMeshProceduralTexturing, tnb_data: *TnBData) void {
     const pd = tnb_data.parameterization_data;
     const samples = pd.samples orelse return;
+    tnb_data.samples = samples;
     const pc_store = &smpt.app_ctx.point_cloud_store;
 
     if (tnb_data.sample_scaling == null) {
@@ -399,7 +404,7 @@ pub fn surfaceMeshDataUpdated(
     data_gen: *const DataGen,
 ) void {
     const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
-    const tnb_data = smpt.surface_meshes_data.getPtr(surface_mesh) orelse return;
+    const tnb_data = smpt.surface_meshes_data.get(surface_mesh) orelse return;
     if (!tnb_data.initialized) return;
     const pd = tnb_data.parameterization_data;
     if (pd.uv_computed and pd.triangle_uvs.gen() == data_gen) {
@@ -446,11 +451,17 @@ pub fn surfaceMeshDataUpdated(
 /// Create and store a TnBData for the created SurfaceMesh.
 pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
-    smpt.surface_meshes_data.put(smpt.app_ctx.allocator, surface_mesh, .{
+    const tnb_data = smpt.app_ctx.allocator.create(TnBData) catch |err| {
+        zgp_log.err("Failed to allocate TnBData for new SurfaceMesh: {}", .{err});
+        return;
+    };
+    tnb_data.* = .{
         .surface_mesh = surface_mesh,
         .parameterization_data = smpt.app_ctx.surface_mesh_parameterization.surfaceMeshParameterizationData(surface_mesh),
-    }) catch |err| {
-        std.debug.print("Failed to store TnBData for new SurfaceMesh: {}\n", .{err});
+    };
+    smpt.surface_meshes_data.put(smpt.app_ctx.allocator, surface_mesh, tnb_data) catch |err| {
+        smpt.app_ctx.allocator.destroy(tnb_data);
+        zgp_log.err("Failed to store TnBData for new SurfaceMesh: {}", .{err});
         return;
     };
 }
@@ -459,9 +470,10 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
 /// Remove the TnBData associated to the destroyed SurfaceMesh.
 pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
-    const tnb_data = smpt.surface_meshes_data.getPtr(surface_mesh) orelse return;
-    tnb_data.deinit();
-    _ = smpt.surface_meshes_data.remove(surface_mesh);
+    if (smpt.surface_meshes_data.fetchRemove(surface_mesh)) |kv| {
+        kv.value.deinit();
+        smpt.app_ctx.allocator.destroy(kv.value);
+    }
 }
 
 fn loadShaderSource(io: std.Io, path: []const u8, buf: []u8) ![:0]u8 {
@@ -474,7 +486,7 @@ fn loadShaderSource(io: std.Io, path: []const u8, buf: []u8) ![:0]u8 {
 
 pub fn initializeData(smpt: *SurfaceMeshProceduralTexturing, sm: *SurfaceMesh) !void {
     const info = smpt.app_ctx.surface_mesh_store.surfaceMeshInfo(sm);
-    const tnb_data = smpt.surface_meshes_data.getPtr(sm).?;
+    const tnb_data = smpt.surface_meshes_data.get(sm).?;
     tnb_data.init();
 
     const sm_store = &smpt.app_ctx.surface_mesh_store;
@@ -496,7 +508,7 @@ pub fn initializeData(smpt: *SurfaceMeshProceduralTexturing, sm: *SurfaceMesh) !
 pub fn initializeTexture(smpt: *SurfaceMeshProceduralTexturing, sm: *SurfaceMesh) !void {
     const t = std.Io.Timestamp.now(smpt.app_ctx.io, .real);
 
-    const tnb_data = smpt.surface_meshes_data.getPtr(sm).?;
+    const tnb_data = smpt.surface_meshes_data.get(sm).?;
     tnb_data.procedural_texturing_parameters.blending_mode = BlendingMode.LINEAR;
     var path_buffer: [128]u8 = undefined;
     const path_str = std.mem.sliceTo(&tnb_data.exemplar_texture_path, 0);
@@ -563,7 +575,7 @@ pub fn rightPanel(m: *Module) void {
     defer c.ImGui_PopItemWidth();
 
     const info = sm_store.surfaceMeshInfo(sm);
-    const tnb_data = smpt.surface_meshes_data.getPtr(sm).?;
+    const tnb_data = smpt.surface_meshes_data.get(sm).?;
     const disabled =
         info.std_datas.vertex_position == null or
         info.std_datas.vertex_normal == null or
@@ -855,7 +867,7 @@ pub fn sdlEvent(m: *Module, event: *const c.SDL_Event) bool {
     const smpt: *SurfaceMeshProceduralTexturing = @alignCast(@fieldParentPtr("module", m));
     const sm = smpt.app_ctx.selected_model.surface_mesh;
     const view = &smpt.app_ctx.view;
-    const tnb_data: *TnBData = smpt.surface_meshes_data.getPtr(sm).?;
+    const tnb_data: *TnBData = smpt.surface_meshes_data.get(sm).?;
 
     return switch (event.type) {
         c.SDL_EVENT_MOUSE_BUTTON_DOWN => blk: {
@@ -900,7 +912,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
     while (sm_it.next()) |entry| {
         const sm = entry.value_ptr.*;
 
-        const p = smpt.surface_meshes_data.getPtr(sm).?;
+        const p = smpt.surface_meshes_data.get(sm).?;
         const pd = p.parameterization_data;
         if (p.draw_texture and p.initialized and p.texture_initialized and pd.uv_computed) {
             const store = &smpt.app_ctx.surface_mesh_store;

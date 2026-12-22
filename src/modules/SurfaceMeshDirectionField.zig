@@ -28,15 +28,15 @@ const DirectionFieldData = struct {
     vertex_scalar_field: ?SurfaceMesh.VertexData(f32) = null,
     vertex_direction_field: ?SurfaceMesh.VertexData(Vec3f) = null,
 
-    sdf_ctx: ?direction_field.SmoothDirectionFieldContext = null,
-    // maybe there will be other direction field computation contexts in the future
-
-    it_ctx: ?intrinsic_triangulation.ITContext = null,
-
     anchor_vertex_set: ?*SurfaceMesh.VertexSet = null,
     vertex_angle_field: ?SurfaceMesh.VertexData(f32) = null,
     operator: direction_field.SmoothDirectionFieldContext.Operator = .laplacian,
     auto_update: bool = false,
+
+    sdf_ctx: ?direction_field.SmoothDirectionFieldContext = null,
+    // maybe there will be other direction field computation contexts in the future
+
+    it_ctx: ?intrinsic_triangulation.ITContext = null,
 
     fn initSmoothDirectionFieldContext(
         dfd: *DirectionFieldData,
@@ -173,7 +173,7 @@ module: Module = .{
         .rightPanel = rightPanel,
     },
 },
-surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, DirectionFieldData) = .empty,
+surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, *DirectionFieldData) = .empty,
 
 /// Modules are default-constructed in AppContext init function, and then initialized in AppContext wireUp function.
 pub fn init(smdf: *SurfaceMeshDirectionField, app_ctx: *AppContext) !void {
@@ -183,8 +183,10 @@ pub fn init(smdf: *SurfaceMeshDirectionField, app_ctx: *AppContext) !void {
 
 pub fn deinit(smdf: *SurfaceMeshDirectionField) void {
     var it = smdf.surface_meshes_data.valueIterator();
-    while (it.next()) |dfd| {
+    while (it.next()) |dfd_ptr| {
+        const dfd = dfd_ptr.*;
         dfd.deinit();
+        smdf.app_ctx.allocator.destroy(dfd);
     }
     smdf.surface_meshes_data.deinit(smdf.app_ctx.allocator);
     smdf.app_ctx.surface_mesh_store.removeListener(&smdf.module);
@@ -194,11 +196,17 @@ pub fn deinit(smdf: *SurfaceMeshDirectionField) void {
 /// Create and store a DirectionFieldData for the created SurfaceMesh.
 pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smdf: *SurfaceMeshDirectionField = @alignCast(@fieldParentPtr("module", m));
-    smdf.surface_meshes_data.put(smdf.app_ctx.allocator, surface_mesh, .{
+    const dfd = smdf.app_ctx.allocator.create(DirectionFieldData) catch |err| {
+        zgp_log.err("Failed to allocate DirectionFieldData for new SurfaceMesh: {}", .{err});
+        return;
+    };
+    dfd.* = .{
         .app_ctx = smdf.app_ctx,
         .surface_mesh = surface_mesh,
-    }) catch |err| {
-        std.debug.print("Failed to store DirectionFieldData for new SurfaceMesh: {}\n", .{err});
+    };
+    smdf.surface_meshes_data.put(smdf.app_ctx.allocator, surface_mesh, dfd) catch |err| {
+        smdf.app_ctx.allocator.destroy(dfd);
+        zgp_log.err("Failed to store DirectionFieldData for new SurfaceMesh: {}", .{err});
         return;
     };
 }
@@ -207,17 +215,17 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
 /// Remove the DirectionFieldData associated to the destroyed SurfaceMesh.
 pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smdf: *SurfaceMeshDirectionField = @alignCast(@fieldParentPtr("module", m));
-    if (smdf.surface_meshes_data.getPtr(surface_mesh)) |dfd| {
-        dfd.deinit();
+    if (smdf.surface_meshes_data.fetchRemove(surface_mesh)) |kv| {
+        kv.value.deinit();
+        smdf.app_ctx.allocator.destroy(kv.value);
     }
-    _ = smdf.surface_meshes_data.remove(surface_mesh);
 }
 
 /// Part of the Module interface.
 /// Deinitialize cached solver state when SurfaceMesh topology changes.
 pub fn surfaceMeshConnectivityUpdated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smdf: *SurfaceMeshDirectionField = @alignCast(@fieldParentPtr("module", m));
-    if (smdf.surface_meshes_data.getPtr(surface_mesh)) |dfd| {
+    if (smdf.surface_meshes_data.get(surface_mesh)) |dfd| {
         dfd.deinit();
     }
 }
@@ -232,7 +240,7 @@ pub fn surfaceMeshCellSetUpdated(
 ) void {
     if (cell_type != .vertex) return;
     const smdf: *SurfaceMeshDirectionField = @alignCast(@fieldParentPtr("module", m));
-    const dfd = smdf.surface_meshes_data.getPtr(surface_mesh) orelse return;
+    const dfd = smdf.surface_meshes_data.get(surface_mesh) orelse return;
     if (dfd.sdf_ctx == null) return;
     const anchor_set = dfd.anchor_vertex_set orelse return;
     if (anchor_set.gen() != cell_set_gen) return;
@@ -253,7 +261,7 @@ pub fn rightPanel(m: *Module) void {
 
     assert(smdf.app_ctx.selected_model.modelType() == .surface_mesh);
     const sm = smdf.app_ctx.selected_model.surface_mesh;
-    const dfd = smdf.surface_meshes_data.getPtr(sm).?;
+    const dfd = smdf.surface_meshes_data.get(sm).?;
     const info = sm_store.surfaceMeshInfo(sm);
 
     const style = c.ImGui_GetStyle();

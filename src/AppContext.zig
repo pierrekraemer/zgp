@@ -39,6 +39,7 @@ const PointCloudRenderer = @import("modules/PointCloudRenderer.zig");
 const SurfaceMeshRenderer = @import("modules/SurfaceMeshRenderer.zig");
 const IncidenceGraphRenderer = @import("modules/IncidenceGraphRenderer.zig");
 const VectorPerVertexRenderer = @import("modules/VectorPerVertexRenderer.zig");
+const SurfaceMeshProceduralTexturing = @import("modules/SurfaceMeshProceduralTexturing.zig");
 
 const SurfaceMeshDistance = @import("modules/SurfaceMeshDistance.zig");
 const SurfaceMeshCurvature = @import("modules/SurfaceMeshCurvature.zig");
@@ -52,7 +53,7 @@ const SurfaceMeshSampling = @import("modules/SurfaceMeshSampling.zig");
 const SurfaceMeshParameterization = @import("modules/SurfaceMeshParameterization.zig");
 const SurfaceMeshMedialAxis = @import("modules/SurfaceMeshMedialAxis.zig");
 const PointCloudMedialAxis = @import("modules/PointCloudMedialAxis.zig");
-const SurfaceMeshProceduralTexturing = @import("modules/SurfaceMeshProceduralTexturing.zig");
+
 const geometry_utils = @import("geometry/utils.zig");
 const vec = @import("geometry/vec.zig");
 const Vec3f = vec.Vec3f;
@@ -78,6 +79,7 @@ point_cloud_renderer: PointCloudRenderer = .{},
 surface_mesh_renderer: SurfaceMeshRenderer = .{},
 incidence_graph_renderer: IncidenceGraphRenderer = .{},
 vector_per_vertex_renderer: VectorPerVertexRenderer = .{},
+surface_mesh_procedural_texturing: SurfaceMeshProceduralTexturing = .{},
 surface_mesh_distance: SurfaceMeshDistance = .{},
 surface_mesh_curvature: SurfaceMeshCurvature = .{},
 surface_mesh_filtering: SurfaceMeshFiltering = .{},
@@ -90,7 +92,6 @@ surface_mesh_sampling: SurfaceMeshSampling = .{},
 surface_mesh_parameterization: SurfaceMeshParameterization = .{},
 surface_mesh_medial_axis: SurfaceMeshMedialAxis = .{},
 point_cloud_medial_axis: PointCloudMedialAxis = .{},
-surface_mesh_procedural_texturing: SurfaceMeshProceduralTexturing = .{},
 
 // array of type-erased modules
 modules: std.ArrayList(*Module) = .empty,
@@ -115,6 +116,7 @@ pub fn init(io: std.Io, allocator: std.mem.Allocator) !AppContext {
 
 pub fn wireUp(app_ctx: *AppContext) !void {
     // call init function of each module and pass them the app_ctx
+    // WARNING: determines the order in which the Module events are dispatched
     try app_ctx.point_cloud_std_datas.init(app_ctx);
     try app_ctx.surface_mesh_std_datas.init(app_ctx);
     try app_ctx.incidence_graph_std_datas.init(app_ctx);
@@ -134,9 +136,10 @@ pub fn wireUp(app_ctx: *AppContext) !void {
     try app_ctx.surface_mesh_parameterization.init(app_ctx);
     try app_ctx.surface_mesh_medial_axis.init(app_ctx);
     try app_ctx.point_cloud_medial_axis.init(app_ctx);
-    try app_ctx.surface_mesh_procedural_texturing.init(app_ctx);
+    try app_ctx.surface_mesh_procedural_texturing.init(app_ctx); // must be after SurfaceMeshParameterization (surfaceMeshCreated queries an existing ParameterizationData)
 
     // store generic modules in the modules array
+    // WARNING: determines the order in which draw(), leftPanel(), rightPanel(), rightClickMenu(), menuBar(), selectedModelChanged(), and sdlEvent() (first handler returning true consumes the event) functions are called
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.point_cloud_std_datas.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_std_datas.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.incidence_graph_std_datas.module);
@@ -144,6 +147,7 @@ pub fn wireUp(app_ctx: *AppContext) !void {
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_renderer.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.incidence_graph_renderer.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.vector_per_vertex_renderer.module);
+    try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_procedural_texturing.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_distance.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_curvature.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_filtering.module);
@@ -156,7 +160,6 @@ pub fn wireUp(app_ctx: *AppContext) !void {
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_parameterization.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_medial_axis.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.point_cloud_medial_axis.module);
-    try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_procedural_texturing.module);
 
     app_ctx.point_cloud_store.selected_model = &app_ctx.selected_model;
     app_ctx.surface_mesh_store.selected_model = &app_ctx.selected_model;
@@ -175,6 +178,7 @@ pub fn deinit(app_ctx: *AppContext) void {
     app_ctx.surface_mesh_renderer.deinit();
     app_ctx.incidence_graph_renderer.deinit();
     app_ctx.vector_per_vertex_renderer.deinit();
+    app_ctx.surface_mesh_procedural_texturing.deinit();
     app_ctx.surface_mesh_distance.deinit();
     app_ctx.surface_mesh_curvature.deinit();
     app_ctx.surface_mesh_filtering.deinit();
@@ -187,7 +191,6 @@ pub fn deinit(app_ctx: *AppContext) void {
     app_ctx.surface_mesh_parameterization.deinit();
     app_ctx.surface_mesh_medial_axis.deinit();
     app_ctx.point_cloud_medial_axis.deinit();
-    app_ctx.surface_mesh_procedural_texturing.deinit();
 
     app_ctx.modules.deinit(app_ctx.allocator);
 

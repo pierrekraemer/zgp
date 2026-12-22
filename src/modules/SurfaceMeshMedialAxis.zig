@@ -103,7 +103,7 @@ module: Module = .{
         .rightPanel = rightPanel,
     },
 },
-surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, MedialAxisData) = .empty,
+surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, *MedialAxisData) = .empty,
 
 /// Modules are default-constructed in AppContext init function, and then initialized in AppContext wireUp function.
 pub fn init(smma: *SurfaceMeshMedialAxis, app_ctx: *AppContext) !void {
@@ -113,8 +113,10 @@ pub fn init(smma: *SurfaceMeshMedialAxis, app_ctx: *AppContext) !void {
 
 pub fn deinit(smma: *SurfaceMeshMedialAxis) void {
     var it = smma.surface_meshes_data.valueIterator();
-    while (it.next()) |mad| {
+    while (it.next()) |mad_ptr| {
+        const mad = mad_ptr.*;
         mad.deinit();
+        smma.app_ctx.allocator.destroy(mad);
     }
     smma.surface_meshes_data.deinit(smma.app_ctx.allocator);
     smma.app_ctx.surface_mesh_store.removeListener(&smma.module);
@@ -124,11 +126,17 @@ pub fn deinit(smma: *SurfaceMeshMedialAxis) void {
 /// Create and store a MedialAxisData for the created SurfaceMesh.
 pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smma: *SurfaceMeshMedialAxis = @alignCast(@fieldParentPtr("module", m));
-    smma.surface_meshes_data.put(smma.app_ctx.allocator, surface_mesh, .{
+    const mad = smma.app_ctx.allocator.create(MedialAxisData) catch |err| {
+        zgp_log.err("Failed to allocate MedialAxisData for new SurfaceMesh: {}", .{err});
+        return;
+    };
+    mad.* = .{
         .app_ctx = smma.app_ctx,
         .surface_mesh = surface_mesh,
-    }) catch |err| {
-        std.debug.print("Failed to store MedialAxisData for new SurfaceMesh: {}\n", .{err});
+    };
+    smma.surface_meshes_data.put(smma.app_ctx.allocator, surface_mesh, mad) catch |err| {
+        smma.app_ctx.allocator.destroy(mad);
+        zgp_log.err("Failed to store MedialAxisData for new SurfaceMesh: {}", .{err});
         return;
     };
 }
@@ -137,10 +145,10 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
 /// Remove the MedialAxisData associated to the destroyed SurfaceMesh.
 pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smma: *SurfaceMeshMedialAxis = @alignCast(@fieldParentPtr("module", m));
-    if (smma.surface_meshes_data.getPtr(surface_mesh)) |mad| {
-        mad.deinit();
+    if (smma.surface_meshes_data.fetchRemove(surface_mesh)) |kv| {
+        kv.value.deinit();
+        smma.app_ctx.allocator.destroy(kv.value);
     }
-    _ = smma.surface_meshes_data.remove(surface_mesh);
 }
 
 /// Part of the Module interface.
@@ -151,7 +159,7 @@ pub fn rightPanel(m: *Module) void {
 
     assert(smma.app_ctx.selected_model.modelType() == .surface_mesh);
     const sm = smma.app_ctx.selected_model.surface_mesh;
-    const mad = smma.surface_meshes_data.getPtr(sm).?;
+    const mad = smma.surface_meshes_data.get(sm).?;
     const info = sm_store.surfaceMeshInfo(sm);
 
     const UiData = struct {

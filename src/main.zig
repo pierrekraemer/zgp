@@ -174,4 +174,5 @@ test {
     _ = @import("models/surface/parameterization.zig");
     _ = @import("models/surface/intrinsic_triangulation.zig");
     _ = @import("models/surface/sampling.zig");
+    _ = @import("models/surface/scalar_field.zig");
 }

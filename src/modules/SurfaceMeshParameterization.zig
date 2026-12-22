@@ -2345,7 +2345,7 @@ module: Module = .{
         .rightPanel = rightPanel,
     },
 },
-surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, ParameterizationData) = .empty,
+surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, *ParameterizationData) = .empty,
 hovered_cell: ?SurfaceMesh.Vertex = null,
 hovered_cell_ibo: IBO = undefined,
 selected_sample_ibo: IBO = undefined,
@@ -2367,7 +2367,8 @@ pub fn init(smp: *SurfaceMeshParameterization, app_ctx: *AppContext) !void {
 
 pub fn deinit(smp: *SurfaceMeshParameterization) void {
     var it = smp.surface_meshes_data.valueIterator();
-    while (it.next()) |pd| {
+    while (it.next()) |pd_ptr| {
+        const pd = pd_ptr.*;
         if (pd.samples_surface_mesh) |_| {
             var edge_path_it = pd.ssm_edge_path.data.iterator();
             while (edge_path_it.next()) |elem| {
@@ -2378,6 +2379,7 @@ pub fn deinit(smp: *SurfaceMeshParameterization) void {
             it_ctx.deinit();
         }
         pd.vertex_sample.deinit(smp.app_ctx.allocator);
+        smp.app_ctx.allocator.destroy(pd);
     }
     smp.hovered_cell_ibo.deinit();
     smp.selected_sample_ibo.deinit();
@@ -2388,18 +2390,24 @@ pub fn deinit(smp: *SurfaceMeshParameterization) void {
 }
 
 pub fn surfaceMeshParameterizationData(smp: *SurfaceMeshParameterization, surface_mesh: *SurfaceMesh) *ParameterizationData {
-    return smp.surface_meshes_data.getPtr(surface_mesh).?;
+    return smp.surface_meshes_data.get(surface_mesh).?;
 }
 
 /// Part of the Module interface.
 /// Create and store a ParameterizationData for the created SurfaceMesh.
 pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smp: *SurfaceMeshParameterization = @alignCast(@fieldParentPtr("module", m));
-    smp.surface_meshes_data.put(smp.app_ctx.allocator, surface_mesh, .{
+    const pd = smp.app_ctx.allocator.create(ParameterizationData) catch |err| {
+        zgp_log.err("Failed to allocate ParameterizationData for new SurfaceMesh: {}", .{err});
+        return;
+    };
+    pd.* = .{
         .app_ctx = smp.app_ctx,
         .surface_mesh = surface_mesh,
-    }) catch |err| {
-        std.debug.print("Failed to store ParameterizationData for new SurfaceMesh: {}\n", .{err});
+    };
+    smp.surface_meshes_data.put(smp.app_ctx.allocator, surface_mesh, pd) catch |err| {
+        smp.app_ctx.allocator.destroy(pd);
+        zgp_log.err("Failed to store ParameterizationData for new SurfaceMesh: {}", .{err});
         return;
     };
 }
@@ -2411,23 +2419,24 @@ pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smp: *SurfaceMeshParameterization = @alignCast(@fieldParentPtr("module", m));
     // first case: the destroyed SurfaceMesh is the samples SurfaceMesh for a SurfaceMesh
     var it = smp.surface_meshes_data.valueIterator();
-    while (it.next()) |pd| {
+    while (it.next()) |pd_ptr| {
+        const pd = pd_ptr.*;
         if (pd.samples_surface_mesh == surface_mesh) {
             pd.samplesSurfaceMeshDestroyed() catch |err| {
-                std.debug.print("Failed to handle destroyed samples SurfaceMesh for SurfaceMesh: {}\n", .{err});
+                zgp_log.err("Failed to handle destroyed samples SurfaceMesh for SurfaceMesh: {}", .{err});
             };
-            // we can return here because a samples SurfaceMesh cannot be itself the underlying SurfaceMesh of a ParameterizationData
-            // (or can it?)
-            return;
+            break;
         }
     }
     // second case: the destroyed SurfaceMesh is the underlying SurfaceMesh of a ParameterizationData
-    const pd = smp.surface_meshes_data.getPtr(surface_mesh).?;
+    const pd = smp.surface_meshes_data.get(surface_mesh) orelse return;
+    // Call before removing so recursive destroySurfaceMesh/destroyPointCloud handlers still see pd in the map.
     pd.surfaceMeshDestroyed() catch |err| {
-        std.debug.print("Failed to handle destroyed underlying SurfaceMesh for ParameterizationData: {}\n", .{err});
+        zgp_log.err("Failed to handle destroyed underlying SurfaceMesh for ParameterizationData: {}", .{err});
     };
-    // remove the ParameterizationData from the hashmap
+    // remove and destroy the ParameterizationData from the hashmap
     _ = smp.surface_meshes_data.remove(surface_mesh);
+    smp.app_ctx.allocator.destroy(pd);
 }
 
 /// Part of the Module interface.
@@ -2435,7 +2444,7 @@ pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
 /// discard it when the connectivity changes so that it gets rebuilt on the next use.
 pub fn surfaceMeshConnectivityUpdated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smp: *SurfaceMeshParameterization = @alignCast(@fieldParentPtr("module", m));
-    const pd = smp.surface_meshes_data.getPtr(surface_mesh) orelse return;
+    const pd = smp.surface_meshes_data.get(surface_mesh) orelse return;
     pd.samples_connected = false;
     pd.uv_computed = false;
     if (pd.it_ctx) |*it_ctx| {
@@ -2452,7 +2461,7 @@ pub fn surfaceMeshStdDataChanged(
     std_data: SurfaceMeshStdData,
 ) void {
     const smp: *SurfaceMeshParameterization = @alignCast(@fieldParentPtr("module", m));
-    const pd = smp.surface_meshes_data.getPtr(surface_mesh) orelse return;
+    const pd = smp.surface_meshes_data.get(surface_mesh) orelse return;
     switch (std_data) {
         .vertex_normal => {
             if (pd.samples != null) {
@@ -2486,7 +2495,7 @@ pub fn surfaceMeshDataUpdated(
 ) void {
     if (cell_type != .vertex) return;
     const smp: *SurfaceMeshParameterization = @alignCast(@fieldParentPtr("module", m));
-    const pd = smp.surface_meshes_data.getPtr(surface_mesh) orelse return;
+    const pd = smp.surface_meshes_data.get(surface_mesh) orelse return;
     if (pd.samples == null) return;
     const vertex_normal = smp.app_ctx.surface_mesh_store.surfaceMeshInfo(surface_mesh).std_datas.vertex_normal orelse return;
     if (vertex_normal.gen() == data_gen) {
@@ -2501,7 +2510,7 @@ pub fn selectedModelChanged(m: *Module) void {
     smp.hovered_cell_ibo.fillFromIndexSlice(&.{}, &.{});
     switch (smp.app_ctx.selected_model) {
         .surface_mesh => |surface_mesh| {
-            const pd = smp.surface_meshes_data.getPtr(surface_mesh).?;
+            const pd = smp.surface_meshes_data.get(surface_mesh).?;
             const vertex_position = smp.app_ctx.surface_mesh_store.surfaceMeshInfo(surface_mesh).std_datas.vertex_position;
             if (vertex_position) |data| {
                 const position_vbo = smp.app_ctx.surface_mesh_store.dataVBO(data.gen());
@@ -2538,7 +2547,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
     // only draw selection for the currently selected SurfaceMesh & CellSet
     if (smp.app_ctx.selected_model.modelType() != .surface_mesh) return;
     const sm = smp.app_ctx.selected_model.surface_mesh;
-    const pd = smp.surface_meshes_data.getPtr(sm) orelse return;
+    const pd = smp.surface_meshes_data.get(sm) orelse return;
     if (!smp.selecting and pd.selected_sample == null) return;
 
     const vertex_position = smp.app_ctx.surface_mesh_store.surfaceMeshInfo(sm).std_datas.vertex_position orelse return;
@@ -2604,7 +2613,7 @@ pub fn sdlEvent(m: *Module, event: *const c.SDL_Event) bool {
     assert(smp.app_ctx.selected_model.modelType() == .surface_mesh);
     const sm = smp.app_ctx.selected_model.surface_mesh;
     const view = &smp.app_ctx.view;
-    const pd: *ParameterizationData = smp.surface_meshes_data.getPtr(sm).?;
+    const pd: *ParameterizationData = smp.surface_meshes_data.get(sm).?;
     const info = sm_store.surfaceMeshInfo(sm);
 
     return switch (event.type) {
@@ -2733,7 +2742,8 @@ pub fn sdlEvent(m: *Module, event: *const c.SDL_Event) bool {
 pub fn pointCloudDestroyed(m: *Module, point_cloud: *PointCloud) void {
     const smp: *SurfaceMeshParameterization = @alignCast(@fieldParentPtr("module", m));
     var it = smp.surface_meshes_data.valueIterator();
-    while (it.next()) |pd| {
+    while (it.next()) |pd_ptr| {
+        const pd = pd_ptr.*;
         if (pd.samples == point_cloud) {
             pd.samplesDestroyed() catch |err| {
                 zgp_log.err("Failed to handle destroyed samples PointCloud for SurfaceMesh: {}", .{err});
@@ -2759,11 +2769,11 @@ pub fn rightPanel(m: *Module) void {
 
     assert(smp.app_ctx.selected_model.modelType() == .surface_mesh);
     const sm = smp.app_ctx.selected_model.surface_mesh;
-    const pd = smp.surface_meshes_data.getPtr(sm).?;
+    const pd = smp.surface_meshes_data.get(sm).?;
     const info = sm_store.surfaceMeshInfo(sm);
 
     const UiData = struct {
-        var poisson_radius: f32 = 0.03;
+        var poisson_radius: f32 = 0.05;
         var curvature_biased: bool = false;
         var num_buckets: c_int = 6;
         var max_valid_candidates: c_int = 5;
