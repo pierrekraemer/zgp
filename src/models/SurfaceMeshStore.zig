@@ -428,6 +428,20 @@ pub fn surfaceMeshInfo(sms: *SurfaceMeshStore, sm: *const SurfaceMesh) *SurfaceM
     return sms.surface_meshes_info.getPtr(sm).?; // should always exist
 }
 
+pub fn updateBVH(sms: *SurfaceMeshStore, sm: *SurfaceMesh) !void {
+    const info = sms.surface_meshes_info.getPtr(sm).?;
+    const vertex_position = info.std_datas.vertex_position orelse return error.MissingVertexPosition;
+    const t = std.Io.Timestamp.now(sms.io, .real);
+    info.bvh.deinit();
+    info.bvh = .{};
+    info.bvh = try bvh.TrianglesBVH.init(sm, vertex_position);
+    if (info.bvh.initialized) {
+        info.bvh_last_update = std.Io.Timestamp.now(sms.io, .real);
+        const elapsed: f64 = @floatFromInt(std.Io.Timestamp.untilNow(t, sms.io, .real).nanoseconds);
+        zgp_log.info("BVH built in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
+    }
+}
+
 pub fn surfaceMeshName(sms: *SurfaceMeshStore, sm: *const SurfaceMesh) ?[:0]const u8 {
     for (sms.surface_meshes.keys(), sms.surface_meshes.values()) |name, sm_ptr| {
         if (sm_ptr == sm) {
@@ -583,14 +597,9 @@ pub fn leftPanel(sms: *SurfaceMeshStore) void {
         var buf_bvh_button: [32]u8 = undefined;
         const bvh_button = std.fmt.bufPrintSentinel(&buf_bvh_button, c.ICON_FA_SITEMAP ++ " {s} BVH", .{if (info.bvh.initialized) "Update" else "Build"}, 0) catch "";
         if (c.ImGui_ButtonEx(bvh_button, c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
-            info.bvh.deinit();
-            info.bvh = bvh.TrianglesBVH.init(sm, info.std_datas.vertex_position.?) catch |err| blk: {
+            sms.updateBVH(sm) catch |err| {
                 zgp_log.err("Failed to build BVH: {}", .{err});
-                break :blk .{};
             };
-            if (info.bvh.initialized) {
-                info.bvh_last_update = std.Io.Timestamp.now(sms.io, .real);
-            }
         }
         c.ImGui_PopStyleColorEx(3);
         if (!bvh_computable) {

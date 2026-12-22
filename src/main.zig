@@ -50,7 +50,7 @@ fn sdlAppInit(appstate: ?*?*anyopaque, argv: [][*:0]u8) !c.SDL_AppResult {
 
     app_ctx = try .init(io, allocator);
     try app_ctx.wireUp();
-    try app_ctx.readArgs(cli_args);
+    try app_ctx.runScenarios(cli_args.action.run);
 
     return c.SDL_APP_CONTINUE;
 }
@@ -102,12 +102,15 @@ pub fn main(init: std.process.Init) !u8 {
     allocator = init.gpa;
 
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    cli_args = CLIArgs.init(args) catch |err| {
+    cli_args = CLIArgs.init(init.arena.allocator(), args) catch |err| {
         switch (err) {
-            error.MissingArgs => return c.SDL_APP_FAILURE,
-            error.InvalidArgs => return c.SDL_APP_FAILURE,
+            error.MissingArgs, error.InvalidArgs, error.UnknownScenario => return c.SDL_APP_FAILURE,
+            error.OutOfMemory => return err,
         }
     };
+    if (cli_args.action == .exit_ok) {
+        return 0;
+    }
 
     zgp_log.info("Thread mode: {s}", .{if (builtin.single_threaded) "single-threaded" else "multi-threaded"});
     const status: u8 = @truncate(@as(c_uint, @bitCast(c.SDL_RunApp(@intCast(empty_argv.len), @ptrCast(&empty_argv), sdlMainC, null))));
@@ -175,4 +178,6 @@ test {
     _ = @import("models/surface/intrinsic_triangulation.zig");
     _ = @import("models/surface/sampling.zig");
     _ = @import("models/surface/scalar_field.zig");
+    _ = @import("utils/CLIArgs.zig");
+    _ = @import("scenarios/registry.zig");
 }

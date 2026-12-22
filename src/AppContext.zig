@@ -14,7 +14,7 @@ const std = @import("std");
 const c = @import("c");
 const zgp_log = std.log.scoped(.zgp);
 
-const CLIArgs = @import("utils/CLIArgs.zig");
+const scenarios = @import("scenarios/registry.zig");
 
 const Window = @import("ui/Window.zig");
 const imgui = @import("ui/imgui.zig");
@@ -53,10 +53,6 @@ const SurfaceMeshSampling = @import("modules/SurfaceMeshSampling.zig");
 const SurfaceMeshParameterization = @import("modules/SurfaceMeshParameterization.zig");
 const SurfaceMeshMedialAxis = @import("modules/SurfaceMeshMedialAxis.zig");
 const PointCloudMedialAxis = @import("modules/PointCloudMedialAxis.zig");
-
-const geometry_utils = @import("geometry/utils.zig");
-const vec = @import("geometry/vec.zig");
-const Vec3f = vec.Vec3f;
 
 io: std.Io,
 allocator: std.mem.Allocator,
@@ -116,7 +112,8 @@ pub fn init(io: std.Io, allocator: std.mem.Allocator) !AppContext {
 
 pub fn wireUp(app_ctx: *AppContext) !void {
     // call init function of each module and pass them the app_ctx
-    // WARNING: determines the order in which the Module events are dispatched
+    // WARNING: determines the order in which the *Store related events are dispatched
+    // as modules register themselves to the stores in their init() functions
     try app_ctx.point_cloud_std_datas.init(app_ctx);
     try app_ctx.surface_mesh_std_datas.init(app_ctx);
     try app_ctx.incidence_graph_std_datas.init(app_ctx);
@@ -139,7 +136,8 @@ pub fn wireUp(app_ctx: *AppContext) !void {
     try app_ctx.surface_mesh_procedural_texturing.init(app_ctx); // must be after SurfaceMeshParameterization (surfaceMeshCreated queries an existing ParameterizationData)
 
     // store generic modules in the modules array
-    // WARNING: determines the order in which draw(), leftPanel(), rightPanel(), rightClickMenu(), menuBar(), selectedModelChanged(), and sdlEvent() (first handler returning true consumes the event) functions are called
+    // WARNING: determines the order in which the following functions are called (first handler returning true consumes the event):
+    // draw(), leftPanel(), rightPanel(), rightClickMenu(), menuBar(), selectedModelChanged(), and sdlEvent()
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.point_cloud_std_datas.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.surface_mesh_std_datas.module);
     try app_ctx.modules.append(app_ctx.allocator, &app_ctx.incidence_graph_std_datas.module);
@@ -206,28 +204,24 @@ pub fn deinit(app_ctx: *AppContext) void {
     imgui.deinit();
 }
 
-pub fn readArgs(app_ctx: *AppContext, args: CLIArgs) !void {
-    for (args.mesh_files) |mesh_file| {
-        const t = std.Io.Timestamp.now(app_ctx.io, .real);
+pub fn selectModel(app_ctx: *AppContext, model: ModelSelection) void {
+    app_ctx.selected_model = model;
+    for (app_ctx.modules.items) |module| {
+        module.selectedModelChanged();
+    }
+    app_ctx.view.requestRedraw();
+}
 
-        const sm = try app_ctx.surface_mesh_store.loadSurfaceMeshFromFile(mesh_file);
-        const info = app_ctx.surface_mesh_store.surfaceMeshInfo(sm);
-        const vertex_position = info.std_datas.vertex_position.?;
-
-        if (args.normalize) {
-            // scale the mesh position in the range [0, 1] and center it on the origin
-            const bb_min, const bb_max = geometry_utils.boundingBox(vertex_position.data);
-            geometry_utils.scale(vertex_position.data, 1.0 / vec.maxComponent(vec.sub(bb_max, bb_min)));
-        }
-        if (args.center) {
-            geometry_utils.centerAround(vertex_position.data, vec.zero(Vec3f));
-        }
-
-        app_ctx.surface_mesh_store.surfaceMeshDataUpdated(sm, .vertex, Vec3f, vertex_position);
-        app_ctx.surface_mesh_store.surfaceMeshConnectivityUpdated(sm);
-
-        const elapsed: f64 = @floatFromInt(std.Io.Timestamp.untilNow(t, app_ctx.io, .real).nanoseconds);
-        zgp_log.info("Mesh loaded in : {d:.3}ms", .{elapsed / std.time.ns_per_ms});
+pub fn runScenarios(app_ctx: *AppContext, invocations: []const scenarios.Invocation) !void {
+    for (invocations, 0..) |inv, i| {
+        zgp_log.info("Running scenario [{d}/{d}]: {s}", .{ i + 1, invocations.len, inv.scenario.name });
+        inv.scenario.run(app_ctx, inv.args) catch |err| {
+            zgp_log.err("Scenario '{s}' (#{d}) failed: {}", .{ inv.scenario.name, i + 1, err });
+            return err;
+        };
+    }
+    if (invocations.len > 0) {
+        app_ctx.view.requestRedraw();
     }
 }
 
