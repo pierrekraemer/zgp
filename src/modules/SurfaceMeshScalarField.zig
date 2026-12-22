@@ -43,11 +43,12 @@ fn compareScalar(_: CompareScalarContext, a: f32, b: f32) std.math.Order {
 
 const ScalarFieldData = struct {
     point_sphere_shader_parameters: PointSphere.Parameters,
+
     sel_ctx: selection.WithinSphereSelectionContext = .{},
 
-    selected_scalar_field: ?SurfaceMesh.VertexData(f32) = null,
-    selected_min: f32 = std.math.floatMax(f32),
-    selected_max: f32 = -std.math.floatMax(f32),
+    vertex_scalar_field: ?SurfaceMesh.VertexData(f32) = null,
+    scalar_min: f32 = std.math.floatMax(f32),
+    scalar_max: f32 = -std.math.floatMax(f32),
 
     initial_value: f32 = 0.0,
     brush_radius: f32 = 0.05,
@@ -69,15 +70,15 @@ const ScalarFieldData = struct {
     }
 
     fn updateSelectedRange(sfd: *ScalarFieldData) void {
-        const field = sfd.selected_scalar_field orelse {
-            sfd.selected_min = std.math.floatMax(f32);
-            sfd.selected_max = -std.math.floatMax(f32);
+        const field = sfd.vertex_scalar_field orelse {
+            sfd.scalar_min = std.math.floatMax(f32);
+            sfd.scalar_max = -std.math.floatMax(f32);
             return;
         };
         const min_val, const max_val = field.data.finiteMinMaxValues(CompareScalarContext{}, compareScalar) orelse
             .{ std.math.floatMax(f32), -std.math.floatMax(f32) };
-        sfd.selected_min = min_val;
-        sfd.selected_max = max_val;
+        sfd.scalar_min = min_val;
+        sfd.scalar_max = max_val;
     }
 };
 
@@ -154,7 +155,7 @@ fn applyBrushAtHoveredVertex(smsf: *SurfaceMeshScalarField, sm: *SurfaceMesh, sf
     const sm_store = &smsf.app_ctx.surface_mesh_store;
     const info = sm_store.surfaceMeshInfo(sm);
     const vertex_position = info.std_datas.vertex_position orelse return;
-    var selected_field = sfd.selected_scalar_field orelse return;
+    var vertex_scalar_field = sfd.vertex_scalar_field orelse return;
 
     const mod_state = c.SDL_GetModState();
     const action: BrushAction = if (mod_state & c.SDL_KMOD_SHIFT != 0) .decrease else .increase;
@@ -180,13 +181,13 @@ fn applyBrushAtHoveredVertex(smsf: *SurfaceMeshScalarField, sm: *SurfaceMesh, sf
         delta,
         sfd.decay_profile,
         sfd.brush_decay,
-        &selected_field,
+        &vertex_scalar_field,
     ) catch |err| {
         zgp_log.err("Failed to apply scalar field brush: {}", .{err});
         return;
     };
 
-    sm_store.surfaceMeshDataUpdated(sm, .vertex, f32, selected_field);
+    sm_store.surfaceMeshDataUpdated(sm, .vertex, f32, vertex_scalar_field);
     smsf.app_ctx.view.requestRedraw();
 }
 
@@ -273,7 +274,7 @@ pub fn surfaceMeshDataUpdated(
     if (cell_type != .vertex) return;
     const smsf: *SurfaceMeshScalarField = @alignCast(@fieldParentPtr("module", m));
     const sfd = smsf.surface_meshes_data.get(surface_mesh) orelse return;
-    if (sfd.selected_scalar_field) |field| {
+    if (sfd.vertex_scalar_field) |field| {
         if (field.gen() == data_gen) {
             sfd.updateSelectedRange();
         }
@@ -295,7 +296,7 @@ pub fn draw(m: *Module, view_matrix: Mat4f, projection_matrix: Mat4f) void {
 
     const sm = smsf.app_ctx.selected_model.surface_mesh;
     const sfd = smsf.surface_meshes_data.get(sm) orelse return;
-    if (sfd.selected_scalar_field == null) return;
+    if (sfd.vertex_scalar_field == null) return;
 
     const sm_store = &smsf.app_ctx.surface_mesh_store;
     const vertex_position = sm_store.surfaceMeshInfo(sm).std_datas.vertex_position orelse return;
@@ -332,7 +333,7 @@ pub fn sdlEvent(m: *Module, event: *const c.SDL_Event) bool {
     const sm = smsf.app_ctx.selected_model.surface_mesh;
     const sfd = smsf.surface_meshes_data.get(sm) orelse return false;
 
-    if (sfd.selected_scalar_field == null) {
+    if (sfd.vertex_scalar_field == null) {
         if (smsf.editing) {
             smsf.resetHoverState();
             view.requestRedraw();
@@ -488,7 +489,7 @@ pub fn rightPanel(m: *Module) void {
         };
         UiData.create_error_msg = null;
         data.data.fill(sfd.initial_value);
-        sfd.selected_scalar_field = data;
+        sfd.vertex_scalar_field = data;
         sm_store.surfaceMeshDataUpdated(sm, .vertex, f32, data);
         UiData.data_name_buf = @splat(0);
         smsf.app_ctx.view.requestRedraw();
@@ -503,10 +504,10 @@ pub fn rightPanel(m: *Module) void {
 
     c.ImGui_Text("Selected scalar field");
     c.ImGui_PushID("SelectedScalarFieldComboBox");
-    switch (imgui_utils.surfaceMeshCellDataComboBox(sm, .vertex, f32, sfd.selected_scalar_field)) {
+    switch (imgui_utils.surfaceMeshCellDataComboBox(sm, .vertex, f32, sfd.vertex_scalar_field)) {
         .unchanged => {},
         .cleared => {
-            sfd.selected_scalar_field = null;
+            sfd.vertex_scalar_field = null;
             sfd.updateSelectedRange();
             if (smsf.editing) {
                 smsf.resetHoverState();
@@ -514,17 +515,17 @@ pub fn rightPanel(m: *Module) void {
             }
         },
         .changed => |data| {
-            sfd.selected_scalar_field = data;
+            sfd.vertex_scalar_field = data;
             sfd.updateSelectedRange();
         },
     }
     c.ImGui_PopID();
 
-    if (sfd.selected_scalar_field) |selected_field| {
-        imgui_utils.scalarRangeText(sfd.selected_min, sfd.selected_max);
+    if (sfd.vertex_scalar_field) |vertex_scalar_field| {
+        imgui_utils.scalarRangeText(sfd.scalar_min, sfd.scalar_max);
         if (c.ImGui_ButtonEx("Fill with initial value", c.ImVec2{ .x = c.ImGui_GetContentRegionAvail().x, .y = 0.0 })) {
-            selected_field.data.fill(sfd.initial_value);
-            sm_store.surfaceMeshDataUpdated(sm, .vertex, f32, selected_field);
+            vertex_scalar_field.data.fill(sfd.initial_value);
+            sm_store.surfaceMeshDataUpdated(sm, .vertex, f32, vertex_scalar_field);
             smsf.app_ctx.view.requestRedraw();
         }
     }

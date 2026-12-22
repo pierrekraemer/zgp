@@ -55,7 +55,7 @@ pub fn addWithinSphereAroundVertex(
     delta: f32,
     profile: DecayProfile,
     decay: f32,
-    scalar_field: *SurfaceMesh.VertexData(f32),
+    vertex_scalar_field: *SurfaceMesh.VertexData(f32),
 ) !void {
     assert(sel_ctx.initialized);
 
@@ -65,7 +65,7 @@ pub fn addWithinSphereAroundVertex(
     const center_pos = sel_ctx.vertex_position.value(center_vertex);
     for (sel_ctx.vertex_buffer.items) |v| {
         const dist = vec.norm(vec.sub(sel_ctx.vertex_position.value(v), center_pos));
-        scalar_field.valuePtr(v).* += delta * falloffWeight(dist, radius, profile, decay);
+        vertex_scalar_field.valuePtr(v).* += delta * falloffWeight(dist, radius, profile, decay);
     }
 }
 
