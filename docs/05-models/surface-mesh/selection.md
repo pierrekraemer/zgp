@@ -2,7 +2,7 @@
 
 - **Source:** [`src/models/surface/selection.zig`](../../../src/models/surface/selection.zig)
 - **Model:** [`SurfaceMesh`](../surface-mesh.md)
-- **Used by:** [`curvature.zig`](curvature.md), [`SurfaceMeshSelection`](../../../src/modules/SurfaceMeshSelection.zig)
+- **Used by:** [`curvature.zig`](curvature.md), [`scalar_field.zig`](scalar-field.md), [`SurfaceMeshScalarField`](../../../src/modules/SurfaceMeshScalarField.zig), [`SurfaceMeshSelection`](../../../src/modules/SurfaceMeshSelection.zig)
 
 ---
 

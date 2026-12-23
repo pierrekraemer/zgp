@@ -265,9 +265,10 @@ Each file in [`src/models/surface/`](../../src/models/surface/) has a dedicated 
 - [Decimation](surface-mesh/decimation.md) ([`decimation.zig`](../../src/models/surface/decimation.zig)) — QEM-driven priority-queue edge-collapse simplification.
 - [Remeshing](surface-mesh/remeshing.md) ([`remeshing.zig`](../../src/models/surface/remeshing.zig)) — Uniform and curvature-adaptive isotropic remeshing with feature preservation.
 
-### Filtering, Deformation & Direction Fields
+### Filtering, Deformation, Scalar & Direction Fields
 - [Filtering](surface-mesh/filtering.md) ([`filtering.zig`](../../src/models/surface/filtering.zig)) — Face-to-vertex averaging and implicit anisotropic Laplacian filtering.
 - [ARAP Deformation](surface-mesh/arap.md) ([`arap.zig`](../../src/models/surface/arap.zig)) — As-Rigid-As-Possible surface deformation (extrinsic or intrinsic Delaunay).
+- [Scalar Field](surface-mesh/scalar-field.md) ([`scalar_field.zig`](../../src/models/surface/scalar_field.zig)) — Within-sphere scalar field brush updates with configurable radial decay profiles.
 - [Direction Field](surface-mesh/direction-field.md) ([`direction_field.zig`](../../src/models/surface/direction_field.zig)) — Intrinsic smooth 1-direction tangent fields (connection Laplacian / bi-Laplacian + prefactored Schur complement) and 3D vector field singularity detection.
 
 ### Sampling, Parameterization & Medial Axis
