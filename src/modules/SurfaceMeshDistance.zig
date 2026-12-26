@@ -71,7 +71,7 @@ module: Module = .{
         .rightClickMenu = rightClickMenu,
     },
 },
-surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, DistanceData) = .empty,
+surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, *DistanceData) = .empty,
 
 /// Modules are default-constructed in AppContext init function, and then initialized in AppContext wireUp function.
 pub fn init(smd: *SurfaceMeshDistance, app_ctx: *AppContext) !void {
@@ -81,8 +81,10 @@ pub fn init(smd: *SurfaceMeshDistance, app_ctx: *AppContext) !void {
 
 pub fn deinit(smd: *SurfaceMeshDistance) void {
     var it = smd.surface_meshes_data.valueIterator();
-    while (it.next()) |dd| {
+    while (it.next()) |dd_ptr| {
+        const dd = dd_ptr.*;
         dd.deinit();
+        smd.app_ctx.allocator.destroy(dd);
     }
     smd.surface_meshes_data.deinit(smd.app_ctx.allocator);
     smd.app_ctx.surface_mesh_store.removeListener(&smd.module);
@@ -92,11 +94,17 @@ pub fn deinit(smd: *SurfaceMeshDistance) void {
 /// Create and store a DistanceData for the created SurfaceMesh.
 pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smd: *SurfaceMeshDistance = @alignCast(@fieldParentPtr("module", m));
-    smd.surface_meshes_data.put(smd.app_ctx.allocator, surface_mesh, .{
+    const dd = smd.app_ctx.allocator.create(DistanceData) catch |err| {
+        zgp_log.err("Failed to allocate DistanceData for new SurfaceMesh: {}", .{err});
+        return;
+    };
+    dd.* = .{
         .app_ctx = smd.app_ctx,
         .surface_mesh = surface_mesh,
-    }) catch |err| {
-        std.debug.print("Failed to store DistanceData for new SurfaceMesh: {}\n", .{err});
+    };
+    smd.surface_meshes_data.put(smd.app_ctx.allocator, surface_mesh, dd) catch |err| {
+        smd.app_ctx.allocator.destroy(dd);
+        zgp_log.err("Failed to store DistanceData for new SurfaceMesh: {}", .{err});
         return;
     };
 }
@@ -105,10 +113,10 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
 /// Remove the DistanceData associated to the destroyed SurfaceMesh.
 pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smd: *SurfaceMeshDistance = @alignCast(@fieldParentPtr("module", m));
-    if (smd.surface_meshes_data.getPtr(surface_mesh)) |dd| {
-        dd.deinit();
+    if (smd.surface_meshes_data.fetchRemove(surface_mesh)) |kv| {
+        kv.value.deinit();
+        smd.app_ctx.allocator.destroy(kv.value);
     }
-    _ = smd.surface_meshes_data.remove(surface_mesh);
 }
 
 /// Part of the Module interface.
@@ -119,7 +127,7 @@ pub fn rightClickMenu(m: *Module) void {
 
     assert(smd.app_ctx.selected_model.modelType() == .surface_mesh);
     const sm = smd.app_ctx.selected_model.surface_mesh;
-    const dd = smd.surface_meshes_data.getPtr(sm).?;
+    const dd = smd.surface_meshes_data.get(sm).?;
     const info = sm_store.surfaceMeshInfo(sm);
 
     const UiData = struct {

@@ -1,20 +1,11 @@
-const std = @import("std");
-const assert = std.debug.assert;
-
 const SurfaceMesh = @import("SurfaceMesh.zig");
 
 const vec = @import("../../geometry/vec.zig");
 const Vec3f = vec.Vec3f;
 const Vec4f = vec.Vec4f;
-const SimdVec4f = vec.SimdVec4f;
 
 const mat = @import("../../geometry/mat.zig");
 const Mat4f = mat.Mat4f;
-const Mat4d = mat.Mat4d;
-const SimdMat4f = mat.SimdMat4f;
-
-const geometry_utils = @import("../../geometry/utils.zig");
-const eigen = @import("../../geometry/eigen.zig");
 
 const line_quadric_epsilon = 1e-4;
 

@@ -4,6 +4,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 const imgui_utils = @import("../ui/imgui.zig");
+const zgp_log = std.log.scoped(.zgp);
 
 const c = @import("c");
 
@@ -97,7 +98,7 @@ module: Module = .{
         .rightPanel = rightPanel,
     },
 },
-surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, DeformationData) = .empty,
+surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, *DeformationData) = .empty,
 deformation_mode: DeformationMode = .DirectManipulation,
 use_intrinsic_delaunay: bool = false,
 dragging: bool = false,
@@ -113,8 +114,10 @@ pub fn init(smd: *SurfaceMeshDeformation, app_ctx: *AppContext) !void {
 
 pub fn deinit(smd: *SurfaceMeshDeformation) void {
     var it = smd.surface_meshes_data.valueIterator();
-    while (it.next()) |dd| {
+    while (it.next()) |dd_ptr| {
+        const dd = dd_ptr.*;
         dd.deinit();
+        smd.app_ctx.allocator.destroy(dd);
     }
     smd.surface_meshes_data.deinit(smd.app_ctx.allocator);
     smd.app_ctx.surface_mesh_store.removeListener(&smd.module);
@@ -124,11 +127,17 @@ pub fn deinit(smd: *SurfaceMeshDeformation) void {
 /// Create and store a DeformationData for the created SurfaceMesh.
 pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smd: *SurfaceMeshDeformation = @alignCast(@fieldParentPtr("module", m));
-    smd.surface_meshes_data.put(smd.app_ctx.allocator, surface_mesh, .{
+    const dd = smd.app_ctx.allocator.create(DeformationData) catch |err| {
+        zgp_log.err("Failed to allocate DeformationData for new SurfaceMesh: {}", .{err});
+        return;
+    };
+    dd.* = .{
         .app_ctx = smd.app_ctx,
         .surface_mesh = surface_mesh,
-    }) catch |err| {
-        std.debug.print("Failed to store DeformationData for new SurfaceMesh: {}\n", .{err});
+    };
+    smd.surface_meshes_data.put(smd.app_ctx.allocator, surface_mesh, dd) catch |err| {
+        smd.app_ctx.allocator.destroy(dd);
+        zgp_log.err("Failed to store DeformationData for new SurfaceMesh: {}", .{err});
         return;
     };
 }
@@ -137,10 +146,10 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
 /// Remove the DeformationData associated to the destroyed SurfaceMesh.
 pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smd: *SurfaceMeshDeformation = @alignCast(@fieldParentPtr("module", m));
-    if (smd.surface_meshes_data.getPtr(surface_mesh)) |dd| {
-        dd.deinit();
+    if (smd.surface_meshes_data.fetchRemove(surface_mesh)) |kv| {
+        kv.value.deinit();
+        smd.app_ctx.allocator.destroy(kv.value);
     }
-    _ = smd.surface_meshes_data.remove(surface_mesh);
 }
 
 /// Part of the Module interface.
@@ -152,7 +161,7 @@ pub fn sdlEvent(m: *Module, event: *const c.SDL_Event) bool {
 
     assert(smd.app_ctx.selected_model.modelType() == .surface_mesh);
     const sm = smd.app_ctx.selected_model.surface_mesh;
-    const dd = smd.surface_meshes_data.getPtr(sm).?;
+    const dd = smd.surface_meshes_data.get(sm).?;
     const info = sm_store.surfaceMeshInfo(sm);
 
     const can_drag = info.std_datas.vertex_position != null and
@@ -263,7 +272,7 @@ pub fn rightPanel(m: *Module) void {
 
     assert(smd.app_ctx.selected_model.modelType() == .surface_mesh);
     const sm = smd.app_ctx.selected_model.surface_mesh;
-    const dd = smd.surface_meshes_data.getPtr(sm).?;
+    const dd = smd.surface_meshes_data.get(sm).?;
     const info = sm_store.surfaceMeshInfo(sm);
 
     c.ImGui_SeparatorText("Deformation mode");

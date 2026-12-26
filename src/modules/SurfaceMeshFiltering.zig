@@ -54,7 +54,7 @@ module: Module = .{
         .rightClickMenu = rightClickMenu,
     },
 },
-surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, FilteringData) = .empty,
+surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, *FilteringData) = .empty,
 
 /// Modules are default-constructed in AppContext init function, and then initialized in AppContext wireUp function.
 pub fn init(smf: *SurfaceMeshFiltering, app_ctx: *AppContext) !void {
@@ -63,10 +63,10 @@ pub fn init(smf: *SurfaceMeshFiltering, app_ctx: *AppContext) !void {
 }
 
 pub fn deinit(smf: *SurfaceMeshFiltering) void {
-    // var it = smf.surface_meshes_data.valueIterator();
-    // while (it.next()) |dfd| {
-    //     dfd.deinit();
-    // }
+    var it = smf.surface_meshes_data.valueIterator();
+    while (it.next()) |fd_ptr| {
+        smf.app_ctx.allocator.destroy(fd_ptr.*);
+    }
     smf.surface_meshes_data.deinit(smf.app_ctx.allocator);
     smf.app_ctx.surface_mesh_store.removeListener(&smf.module);
 }
@@ -75,8 +75,14 @@ pub fn deinit(smf: *SurfaceMeshFiltering) void {
 /// Create and store a FilteringData for the created SurfaceMesh.
 pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smf: *SurfaceMeshFiltering = @alignCast(@fieldParentPtr("module", m));
-    smf.surface_meshes_data.put(smf.app_ctx.allocator, surface_mesh, .{}) catch |err| {
-        std.debug.print("Failed to store FilteringData for new SurfaceMesh: {}\n", .{err});
+    const fd = smf.app_ctx.allocator.create(FilteringData) catch |err| {
+        zgp_log.err("Failed to allocate FilteringData for new SurfaceMesh: {}", .{err});
+        return;
+    };
+    fd.* = .{};
+    smf.surface_meshes_data.put(smf.app_ctx.allocator, surface_mesh, fd) catch |err| {
+        smf.app_ctx.allocator.destroy(fd);
+        zgp_log.err("Failed to store FilteringData for new SurfaceMesh: {}", .{err});
         return;
     };
 }
@@ -85,10 +91,9 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
 /// Remove the FilteringData associated to the destroyed SurfaceMesh.
 pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const smf: *SurfaceMeshFiltering = @alignCast(@fieldParentPtr("module", m));
-    // if (smf.surface_meshes_data.getPtr(surface_mesh)) |dfd| {
-    //     dfd.deinit();
-    // }
-    _ = smf.surface_meshes_data.remove(surface_mesh);
+    if (smf.surface_meshes_data.fetchRemove(surface_mesh)) |kv| {
+        smf.app_ctx.allocator.destroy(kv.value);
+    }
 }
 
 /// Part of the Module interface.
@@ -99,7 +104,7 @@ pub fn rightClickMenu(m: *Module) void {
 
     assert(smf.app_ctx.selected_model.modelType() == .surface_mesh);
     const sm = smf.app_ctx.selected_model.surface_mesh;
-    const fd = smf.surface_meshes_data.getPtr(sm).?;
+    const fd = smf.surface_meshes_data.get(sm).?;
     const info = sm_store.surfaceMeshInfo(sm);
 
     const style = c.ImGui_GetStyle();

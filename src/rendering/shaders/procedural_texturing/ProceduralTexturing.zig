@@ -1,29 +1,28 @@
 const ProceduralTexturing = @This();
 
-const zstbi = @import("zstbi");
 const std = @import("std");
 const gl = @import("gl");
+const zstbi = @import("zstbi");
+const c = @import("c");
+
 const Shader = @import("../../Shader.zig");
 const VAO = @import("../../VAO.zig");
 const VBO = @import("../../VBO.zig");
 const IBO = @import("../../IBO.zig");
-const TEXTURE2D = @import("../../Texture2D.zig");
-const c = @import("c");
-const BlendingMode = @import("../../../modules/SurfaceMeshProceduralTexturing.zig").BlendingMode;
-const vec = @import("../../../geometry/vec.zig");
+const Texture2D = @import("../../Texture2D.zig");
 const TextureBuffer = @import("../../../rendering/TextureBuffer.zig");
+
+const BlendingMode = @import("../../../modules/SurfaceMeshProceduralTexturing.zig").BlendingMode;
+
+const vec = @import("../../../geometry/vec.zig");
 const Vec2f = vec.Vec2f;
 const Vec3f = vec.Vec3f;
 const Vec4f = vec.Vec4f;
-const SurfaceMesh = @import("../../../models/surface/SurfaceMesh.zig");
-
 const mat = @import("../../../geometry/mat.zig");
 
 var global_instance: ?ProceduralTexturing = null;
-
 fn init_global() void {
     if (global_instance) |_| return;
-
     global_instance = init() catch unreachable;
     Shader.register(&global_instance.?.program);
 }
@@ -32,7 +31,7 @@ pub fn instance() *ProceduralTexturing {
     return &global_instance.?;
 }
 
-pub const TextureData = struct { exemplar_texture: TEXTURE2D, exemplar_texture_priority: ?TEXTURE2D, exemplar_texture_normal: ?TEXTURE2D, exemplar_texture_roughness: ?TEXTURE2D };
+pub const TextureData = struct { exemplar_texture: Texture2D, exemplar_texture_priority: ?Texture2D, exemplar_texture_normal: ?Texture2D, exemplar_texture_roughness: ?Texture2D };
 
 program: Shader,
 
@@ -59,6 +58,7 @@ tbo_rotation_uniform: c_int = undefined,
 tbo_dir_ref_tile_uniform: c_int = undefined,
 tbo_normal_samples_uniform: c_int = undefined,
 tbo_samples_texture_position_uniform: c_int = undefined,
+tbo_face_index_buffer_uniform: c_int = undefined,
 visu_option_uniform: c_int = undefined,
 visu_sample_uniform: c_int = undefined,
 draw_albedo_focused_patch_uniform: c_int = undefined,
@@ -120,6 +120,7 @@ pub fn linkAttributes(pt: *ProceduralTexturing) !void {
     pt.draw_albedo_focused_patch_uniform = gl.GetUniformLocation(pt.program.index, "u_visu_albedo_one_patch");
     pt.tbo_normal_samples_uniform = gl.GetUniformLocation(pt.program.index, "u_normal_samples");
     pt.tbo_samples_texture_position_uniform = gl.GetUniformLocation(pt.program.index, "u_samples_texture_position");
+    pt.tbo_face_index_buffer_uniform = gl.GetUniformLocation(pt.program.index, "u_face_index_buffer");
     pt.normal_interpolated_uniform = gl.GetUniformLocation(pt.program.index, "u_normal_interpolated");
     pt.footprint_scale_uniform = gl.GetUniformLocation(pt.program.index, "u_footprint_scale");
     pt.position_attrib = .{
@@ -128,7 +129,6 @@ pub fn linkAttributes(pt: *ProceduralTexturing) !void {
         .type = gl.FLOAT,
         .normalized = false,
     };
-
     pt.edge_ref_attrib = .{
         .index = @intCast(gl.GetAttribLocation(pt.program.index, "a_edge_ref")),
         .size = 3,
@@ -160,13 +160,15 @@ pub const Parameters = struct {
     tbo_dir_ref_tile: TextureBuffer,
     tbo_normal_samples: TextureBuffer,
     tbo_samples_texture_position: TextureBuffer,
-    vertices_normal_vbo: ?VBO = undefined,
-    vertices_position_vbo: ?VBO = undefined,
-    face_triangle_uvs: ?VBO = undefined,
-    corrected_uvs_vbo: ?VBO = undefined,
-    edge_ref_vbo: VBO = undefined,
-    dir_ref_tile_vbo: VBO = undefined,
-    normal_samples_vbo: VBO = undefined,
+    tbo_face_index_buffer: TextureBuffer,
+    vertices_normal_vbo: ?VBO = null,
+    vertices_position_vbo: ?VBO = null,
+    face_triangle_uvs: ?VBO = null,
+    corrected_uvs_vbo: ?VBO = null,
+    scaling_tile_vbo: ?VBO = null,
+    rotation_tile_vbo: ?VBO = null,
+    dir_ref_tile_vbo: ?VBO = null,
+    normal_samples_vbo: ?VBO = null,
     samples_texture_position_vbo: ?VBO = null,
     scale_tex_coords: f32 = 1,
     compensate_distorsions: bool = false,
@@ -193,6 +195,7 @@ pub const Parameters = struct {
             .tbo_dir_ref_tile = .init(),
             .tbo_normal_samples = .init(),
             .tbo_samples_texture_position = .init(),
+            .tbo_face_index_buffer = .init(),
         };
     }
 
@@ -207,6 +210,7 @@ pub const Parameters = struct {
         p.tbo_triangle_uvs.deinit();
         p.tbo_dir_ref_tile.deinit();
         p.tbo_samples_texture_position.deinit();
+        p.tbo_face_index_buffer.deinit();
         p.textureData.exemplar_texture.deinit();
         p.tbo_corrected_uvs.deinit();
         if (p.textureData.exemplar_texture_normal) |*t| {
@@ -219,7 +223,6 @@ pub const Parameters = struct {
             t.deinit();
         }
         p.shader.deinit();
-        p.edge_ref_vbo.deinit();
         p.tbo_normal_samples.deinit();
     }
 
@@ -238,21 +241,6 @@ pub const Parameters = struct {
         p.vao.disableVertexAttribArray(attrib_info);
     }
 
-    pub fn initFieldTBOBuffer(p: *Parameters, size: usize) void {
-        p.tbo_scaling_tile.bufferMemoryAllocation(size * @sizeOf(f32), gl.R32F);
-        p.tbo_rotation_tile.bufferMemoryAllocation(size * @sizeOf(Vec3f), gl.RGB32F);
-    }
-
-    pub fn updateFieldTBO(tbo: TextureBuffer, cells: std.ArrayList(SurfaceMesh.Cell), samplesID_per_vertex: SurfaceMesh.CellData(.vertex, i32), field_datatype: type, field: SurfaceMesh.CellData(.vertex, field_datatype)) void {
-        for (cells.items) |cell| {
-
-            // we only care about cells which have a sample snapped to
-            const value_sample_snapped_to_cell = samplesID_per_vertex.value(cell);
-            if (value_sample_snapped_to_cell == -1) continue;
-            tbo.updateTextureBufferObject(@intCast(value_sample_snapped_to_cell), field_datatype, field.value(cell));
-        }
-    }
-
     pub fn draw(p: *Parameters, ibo: IBO) void {
         gl.UseProgram(p.shader.program.index);
         defer gl.UseProgram(0);
@@ -262,22 +250,22 @@ pub const Parameters = struct {
         gl.Uniform1i(p.shader.exemplar_texture_uniform, 0);
         defer gl.BindTexture(gl.TEXTURE_BUFFER, 0);
 
+        gl.Uniform1i(p.shader.exemplar_texture_normal_uniform, 1);
         if (p.textureData.exemplar_texture_normal) |t| {
             gl.ActiveTexture(gl.TEXTURE1);
             gl.BindTexture(gl.TEXTURE_2D, t.index);
-            gl.Uniform1i(p.shader.exemplar_texture_normal_uniform, 1);
         }
 
+        gl.Uniform1i(p.shader.exemplar_texture_priority_uniform, 2);
         if (p.textureData.exemplar_texture_priority) |t| {
             gl.ActiveTexture(gl.TEXTURE2);
             gl.BindTexture(gl.TEXTURE_2D, t.index);
-            gl.Uniform1i(p.shader.exemplar_texture_priority_uniform, 2);
         }
 
+        gl.Uniform1i(p.shader.exemplar_texture_roughness_uniform, 3);
         if (p.textureData.exemplar_texture_roughness) |t| {
             gl.ActiveTexture(gl.TEXTURE3);
             gl.BindTexture(gl.TEXTURE_2D, t.index);
-            gl.Uniform1i(p.shader.exemplar_texture_roughness_uniform, 3);
         }
 
         p.tbo_info_vertices.bindBufferToShader(4, ibo.index, gl.R32UI);
@@ -295,25 +283,29 @@ pub const Parameters = struct {
         if (p.corrected_uvs_vbo) |corrected_uvs_vbo| {
             // The VBO stores one RG texel per corrected UV corner.
             p.tbo_corrected_uvs.bindBufferToShader(8, corrected_uvs_vbo.index, gl.RG32F);
-            gl.Uniform1i(p.shader.tbo_corrected_uvs_uniform, 8);
+        } else {
+            gl.ActiveTexture(gl.TEXTURE0 + 8);
+            gl.BindTexture(gl.TEXTURE_BUFFER, p.tbo_corrected_uvs.texture_index);
         }
+        gl.Uniform1i(p.shader.tbo_corrected_uvs_uniform, 8);
 
-        gl.ActiveTexture(gl.TEXTURE0 + 9);
-        gl.BindTexture(gl.TEXTURE_BUFFER, p.tbo_scaling_tile.texture_index);
+        p.tbo_scaling_tile.bindBufferToShader(9, p.scaling_tile_vbo.?.index, gl.R32F);
         gl.Uniform1i(p.shader.tbo_scaling_uniform, 9);
 
-        gl.ActiveTexture(gl.TEXTURE0 + 10);
-        gl.BindTexture(gl.TEXTURE_BUFFER, p.tbo_rotation_tile.texture_index);
+        p.tbo_rotation_tile.bindBufferToShader(10, p.rotation_tile_vbo.?.index, gl.RGB32F);
         gl.Uniform1i(p.shader.tbo_rotation_uniform, 10);
 
-        p.tbo_dir_ref_tile.bindBufferToShader(11, p.dir_ref_tile_vbo.index, gl.RGB32F);
+        p.tbo_dir_ref_tile.bindBufferToShader(11, p.dir_ref_tile_vbo.?.index, gl.RGB32F);
         gl.Uniform1i(p.shader.tbo_dir_ref_tile_uniform, 11);
 
-        p.tbo_normal_samples.bindBufferToShader(12, p.normal_samples_vbo.index, gl.RGB32F);
+        p.tbo_normal_samples.bindBufferToShader(12, p.normal_samples_vbo.?.index, gl.RGB32F);
         gl.Uniform1i(p.shader.tbo_normal_samples_uniform, 12);
 
         p.tbo_samples_texture_position.bindBufferToShader(13, p.samples_texture_position_vbo.?.index, gl.RG32F);
         gl.Uniform1i(p.shader.tbo_samples_texture_position_uniform, 13);
+
+        p.tbo_face_index_buffer.bindBufferToShader(14, ibo.cell_index_buffer_index, gl.R32UI);
+        gl.Uniform1i(p.shader.tbo_face_index_buffer_uniform, 14);
 
         gl.Uniform4fv(p.shader.ambiant_color_uniform, 1, @ptrCast(&p.ambiant_color));
         gl.Uniform3fv(p.shader.light_position_uniform, 1, @ptrCast(&p.light_position));
@@ -330,6 +322,7 @@ pub const Parameters = struct {
         gl.Uniform1f(p.shader.footprint_scale_uniform, p.footprint_scale);
         gl.BindVertexArray(p.vao.index);
         defer gl.BindVertexArray(0);
+        std.debug.assert(ibo.primitive == .triangles);
         gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo.index);
         defer gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, 0);
         gl.DrawElements(gl.TRIANGLES, @intCast(ibo.nb_indices), gl.UNSIGNED_INT, 0);

@@ -57,6 +57,20 @@ Always respect these when reading or modifying code:
    - `eigen.zig` uses `f64` (`eigen.Scalar`) and `i32` (`eigen.Index`); cast `f32` mesh quantities when assembling linear systems.
    - `ceigen`'s iterative CG solver uses `solveWithGuess` — the caller's output vector is read as the initial guess.
    - `bvh.TrianglesBVH` and most `surface/` algorithms (geodesics, curvature, ARAP, heat method, decimation, remeshing, sampling) assume **triangulated** faces.
+7. **Data ownership, standard datas & typed keys**:
+   - Do not add sparse or module-foreign `CellData`/`PointData` columns onto a model (use a `CellSet` or a module-owned `AutoHashMapUnmanaged(SurfaceMesh.Vertex, ...)` keyed by strong cell types, never raw `u32`).
+   - Reuse `*StdDatas` (`create*` already allocates and binds all standard columns — do not duplicate them or redundantly call `set*StdData`).
+   - Keep consumer/shader-specific derived buffers in the consuming module rather than pushing them into upstream modules.
+   - Keep derived data synced from upstream attributes via store events, forwarding upstream values directly without gating on `dataLastUpdate`.
+8. **Coarse store events & strict layer boundaries**:
+   - Keep store/module events coarse (column-level `*DataUpdated`); do not add cell-subset notification hooks to `*Store` or `Module.VTable`.
+   - Notify the store immediately after mutating a model, *before* triggering downstream work (e.g., hot-reload).
+   - Low-level `src/rendering/` primitives (e.g., `TextureBuffer`, `VBO`) must stay model-agnostic (no imports from `models/`).
+9. **Module rendering, lifecycle & input hygiene**:
+   - Always call `store.syncDataVBO(...)` in `draw()` for every store-managed attribute used by your shader.
+   - `deinit()` every owned `Shader.Parameters`, `IBO`, and `VBO`; guard GL buffer creation against leaks on re-initialization.
+   - Reset hover/selection state in `selectedModelChanged`, key-up, and `*Destroyed`.
+   - Guard optional `std_datas` before unwrapping in event handlers, keep UI disable checks aligned with actual function preconditions, and log errors with `zgp_log` instead of `std.debug.print`.
 
 ---
 

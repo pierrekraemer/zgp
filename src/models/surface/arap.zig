@@ -2,7 +2,6 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 const SurfaceMesh = @import("SurfaceMesh.zig");
-const invalid_index = @import("../../utils//data.zig").invalid_index;
 
 const vec = @import("../../geometry/vec.zig");
 const Vec3f = vec.Vec3f;
@@ -123,6 +122,8 @@ pub const ARAPContext = struct {
 
     nb_iterations: i32 = 5, // number of ARAP iterations to perform in a single solve() call
 
+    const constrained_tag: u32 = std.math.maxInt(u32); // sentinel value for constrained vertices
+
     pub fn init(
         allocator: std.mem.Allocator,
         sm: *SurfaceMesh,
@@ -145,7 +146,7 @@ pub const ARAPContext = struct {
         var nb_free: u32 = 0;
         while (vertex_it.next()) |v| {
             if (fixed_set.contains(v) or handle_set.contains(v)) {
-                free_vertex_index.valuePtr(v).* = invalid_index; // sentinel value for constrained vertices
+                free_vertex_index.valuePtr(v).* = constrained_tag;
             } else {
                 free_vertex_index.valuePtr(v).* = nb_free;
                 nb_free += 1;
@@ -172,16 +173,16 @@ pub const ARAPContext = struct {
             const i = free_vertex_index.value(compute_surface_mesh.vertex(d)); // the intrinsic mesh shares the same vertex indices as the extrinsic mesh
             const j = free_vertex_index.value(compute_surface_mesh.vertex(dd));
             const w_ij: eigen.Scalar = @floatCast(laplacian.edgeCotanWeight(compute_surface_mesh, edge, compute_halfedge_cotan_weight));
-            if (i != invalid_index and j != invalid_index) {
+            if (i != constrained_tag and j != constrained_tag) {
                 // off-diagonal
                 triplets.appendAssumeCapacity(.{ .row = @intCast(i), .col = @intCast(j), .value = w_ij });
                 triplets.appendAssumeCapacity(.{ .row = @intCast(j), .col = @intCast(i), .value = w_ij });
             }
             // diagonal: each edge contributes to both endpoints (if free)
-            if (i != invalid_index) {
+            if (i != constrained_tag) {
                 triplets.appendAssumeCapacity(.{ .row = @intCast(i), .col = @intCast(i), .value = -w_ij });
             }
-            if (j != invalid_index) {
+            if (j != constrained_tag) {
                 triplets.appendAssumeCapacity(.{ .row = @intCast(j), .col = @intCast(j), .value = -w_ij });
             }
         }
@@ -255,7 +256,7 @@ pub const ARAPContext = struct {
 
             pub fn run(t: *const @This(), v: SurfaceMesh.Vertex) void {
                 const fi = t.free_vertex_index.value(v);
-                if (fi == invalid_index) return; // constrained vertex
+                if (fi == constrained_tag) return; // constrained vertex
 
                 var rhs_val = vec.zero(Vec3f);
                 const v_pos_rest = t.vertex_position_rest.value(v);
@@ -277,7 +278,7 @@ pub const ARAPContext = struct {
 
                     // if neighbor is constrained, move its contribution to the RHS
                     // L_ij = w_ij, so: rhs -= L_ij * p_j => rhs -= w_ij * p_j
-                    if (t.free_vertex_index.value(vn) == invalid_index) {
+                    if (t.free_vertex_index.value(vn) == constrained_tag) {
                         rhs_val = vec.sub(rhs_val, vec.mulScalar(t.vertex_position.value(vn), w_ij));
                     }
                 }
@@ -296,7 +297,7 @@ pub const ARAPContext = struct {
 
             pub fn run(t: *const @This(), v: SurfaceMesh.Vertex) void {
                 const fi = t.free_vertex_index.value(v);
-                if (fi == invalid_index) return; // constrained vertex
+                if (fi == constrained_tag) return; // constrained vertex
                 var solved_row: [3]eigen.Scalar = undefined;
                 t.solve_mat.getRow(@intCast(fi), &solved_row);
                 t.vertex_position.valuePtr(v).* = vec.cast(f32, solved_row);

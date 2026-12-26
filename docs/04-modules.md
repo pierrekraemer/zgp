@@ -76,7 +76,7 @@ The three `*StdDatas` modules (`SurfaceMeshStdDatas`, `PointCloudStdDatas`, `Inc
 
 ---
 
-## 3. Catalog of All 19 Modules
+## 3. Catalog of All 20 Modules
 
 All concrete modules are instantiated and wired in [`src/AppContext.zig`](../src/AppContext.zig).
 
@@ -101,7 +101,7 @@ All concrete modules are instantiated and wired in [`src/AppContext.zig`](../src
 | [`SurfaceMeshConnectivity`](../src/modules/SurfaceMeshConnectivity.zig) | `SM` | `SM` | `rightClickMenu` | Topology-modifying right-click actions: cut all edges, triangulate faces, QEM decimation, uniform/adaptive isotropic remeshing (optionally pulling curvature from `app_ctx.surface_mesh_curvature`), and convex hull mesh generation. |
 | [`SurfaceMeshCurvature`](../src/modules/SurfaceMeshCurvature.zig) | `SM` | `SM` | `smCreated/Destroyed`, `rightClickMenu` | Manages per-mesh `SurfaceMeshCurvatureDatas` (`kmin`, `Kmin`, `kmax`, `Kmax`, shared with other modules via `surfaceMeshCurvatureDatas()`) and computes normal-cycle principal curvatures. |
 | [`SurfaceMeshDeformation`](../src/modules/SurfaceMeshDeformation.zig) | `SM` | `SM` | `smCreated/Destroyed`, `sdlEvent`, `rightPanel` | Interactive handle-based deformation in Direct Manipulation or ARAP mode (with optional intrinsic Delaunay triangulation). Uses handle/fixed `VertexSet`s; `D` drags in view plane, `R` rotates around handle centroid. |
-| [`SurfaceMeshDirectionField`](../src/modules/SurfaceMeshDirectionField.zig) | `SM` | `SM` | `smCreated/Destroyed/ConnectivityUpdated/CellSetUpdated`, `rightPanel` | Computes vertex direction fields either as the face-averaged gradient of a scalar `f32` field (`gradient.zig` + `filtering.zig`), or via the intrinsic smooth 1-direction field solver (`direction_field.zig` + `ITContext`: Laplacian/Bi-Laplacian operator choice, anchors synced from a `VertexSet` with per-anchor radian sliders and optional auto-update, angle solve, and unit 3D vector conversion); also supports explicit face-based singularity detection (`singular_faces` `FaceSet`) on any 3D vertex direction field. |
+| [`SurfaceMeshDirectionField`](../src/modules/SurfaceMeshDirectionField.zig) | `SM` | `SM` | `smCreated/Destroyed/ConnectivityUpdated/StdDataChanged/DataUpdated`, `selectedModelChanged`, `draw`, `sdlEvent`, `rightPanel` | Computes vertex direction fields either as the face-averaged gradient of a scalar `f32` field (`gradient.zig` + `filtering.zig`), or via the intrinsic smooth 1-direction field solver (`direction_field.zig` + `ITContext`: Laplacian/Bi-Laplacian operator choice, module-owned anchor vertices rendered as spheres + tangent arrows with interactive `A` hotkey placement/removal/drag-aiming/wheel-rotation and optional auto-update, angle solve, and unit 3D vector conversion); also supports explicit face-based singularity detection (`singular_faces` `FaceSet`) on any 3D vertex direction field. |
 | [`SurfaceMeshDistance`](../src/modules/SurfaceMeshDistance.zig) | `SM` | `SM` | `smCreated/Destroyed`, `rightClickMenu` | Manages per-mesh `HeatMethodContext`s and provides right-click controls to pick a source `VertexSet`, configure diffusion time, initialize/deinitialize, and solve geodesic distances (`distance.zig`). |
 | [`SurfaceMeshFiltering`](../src/modules/SurfaceMeshFiltering.zig) | `SM` | `SM` | `smCreated/Destroyed`, `rightClickMenu` | Right-click controls for feature-preserving implicit anisotropic Laplacian filtering on vertex `f32` scalar or `Vec3f` vector fields (`filtering.zig`). |
 | [`SurfaceMeshMedialAxis`](../src/modules/SurfaceMeshMedialAxis.zig) | `SM` | `SM` | `smCreated/Destroyed`, `rightPanel` | Drives `surface/medial_axis.zig` (`VMASContext`) using the mesh's `TrianglesBVH`, spawning companion `<name>_spheres` (`PointCloud`) and `<name>_skeleton` (`IncidenceGraph`) models. |
@@ -109,6 +109,7 @@ All concrete modules are instantiated and wired in [`src/AppContext.zig`](../src
 | [`SurfaceMeshParameterization`](../src/modules/SurfaceMeshParameterization.zig) | `SM` | `PC`, `SM` | `smCreated/Destroyed/ConnectivityUpdated`, `pcDestroyed`, `rightPanel` | Multi-stage overlapping geodesic patch UV parameterization ([detailed docs](05-models/surface-mesh/parameterization.md)): Poisson-disk vertex sampling, dual geodesic Voronoi sample mesh + intrinsic Delaunay triangulation + incremental repair, 1-ring tangent UV lifting, and patch UV visualization. |
 | [`SurfaceMeshProceduralTexturing`](../src/modules/SurfaceMeshProceduralTexturing.zig) | `SM` | `SM` | `smCreated/Destroyed`, `sdlEvent`, `rightPanel` | Early scaffold (`TnBData`) that initializes a `__vertex_ref_dart` vertex attribute; `sdlEvent` is currently a no-op stub. |
 | [`SurfaceMeshSampling`](../src/modules/SurfaceMeshSampling.zig) | `SM` | `PC`, `SM` | `smCreated/Destroyed`, `pcDestroyed`, `rightPanel` | Uniform or Poisson-disk sampling of a `SurfaceMesh` into a companion `PointCloud` (storing `SurfacePoint`s), plus parallel attribute interpolation (`u32`/`f32`/`Vec3f`) from mesh cells to sampled points. |
+| [`SurfaceMeshScalarField`](../src/modules/SurfaceMeshScalarField.zig) | `SM` | `SM` | `smCreated/Destroyed/ConnectivityUpdated/StdDataChanged/DataUpdated`, `selectedModelChanged`, `draw`, `sdlEvent`, `rightPanel` | Creates/initializes named `f32` vertex scalar fields (with on-demand name validation and inline error feedback), selects/refills them while tracking finite `[min, max]` range, and supports interactive within-sphere brush editing ([`scalar_field.zig`](05-models/surface-mesh/scalar-field.md) + persistent per-mesh `WithinSphereSelectionContext`: `F`+click/drag increases, `Shift+F`+click/drag decreases, `F`+scroll adjusts radius, configurable magnitude and decay profile/strength) with translucent hover sphere preview rendering (scalar field visualization itself stays in `SurfaceMeshRenderer`). |
 | [`SurfaceMeshSelection`](../src/modules/SurfaceMeshSelection.zig) | `SM` | `SM` | `smCreated/Destroyed/StdDataChanged`, `selectedModelChanged`, `draw`, `sdlEvent`, `rightPanel` | Interactive BVH ray-casting selection of vertices/edges/faces into named `CellSet`s (single cell or within-sphere: `S`+click adds, `Shift+S`+click removes, scroll adjusts radius), with hover preview rendering. |
 
 ---
@@ -120,3 +121,24 @@ Modules stay decoupled by default through **Model Stores**, with two deliberate 
 2. **Direct `AppContext` sibling access (rare, explicit)**: E.g., `SurfaceMeshConnectivity` reads `app_ctx.surface_mesh_curvature.surfaceMeshCurvatureDatas(sm)` when adaptive remeshing needs principal curvatures, and calls `app_ctx.surface_mesh_std_datas.updateComputableStdDatas(sm)` after topology edits.
 
 See [`docs/recipes.md`](recipes.md#1-add-a-new-module) for the step-by-step checklist to add a new module.
+
+---
+
+## 5. Module Design & Hygiene Rules
+
+- **Data placement & single source of truth**:
+  - Do not add sparse lookup `CellData`/`PointData` columns onto a model to track module-local mappings (use a `CellSet` or a module-owned `AutoHashMapUnmanaged(SurfaceMesh.Vertex, ...)` instead).
+  - Do not push shader- or consumer-only `Data` columns into upstream modules; derive and cache them in the consuming module.
+  - Reuse existing `*StdDatas` slots (e.g., `PointCloudStdDatas.normal`) rather than inventing duplicate custom attributes, and avoid redundant `set*StdData` calls after `create*`.
+  - Use strong cell handle types (`SurfaceMesh.Vertex`, `PointCloud.Point`, etc.) in hash maps and state fields instead of raw `u32` indices.
+  - Use `addData` when creating brand-new columns on a model you just created; reserve `getOrAddData` for columns that may legitimately already exist.
+- **Rendering & GPU resource cleanup**:
+  - Call `store.syncDataVBO(...)` in `draw()` for every store-managed attribute bound to a shader.
+  - Call `deinit()` on every owned `Shader.Parameters`, `IBO`, and `VBO` in module `deinit()`.
+- **Interactive input & UI safety**:
+  - Filter mouse clicks explicitly (e.g., `event.button.button == c.SDL_BUTTON_LEFT`).
+  - Reset hover/selection state in `selectedModelChanged`, key-up handlers, and `*Destroyed` hooks (and trigger `requestRedraw()` on modifier changes like `Shift` when previewing an action).
+  - Clamp scroll-wheel-adjusted values (e.g., sphere radius) to sane bounds.
+  - Guard optional `std_datas` before unwrapping inside event handlers rather than using blind `.?`.
+  - Keep UI disable predicates aligned with the actual preconditions of the function they call.
+  - Log errors with `zgp_log` rather than `std.debug.print`.

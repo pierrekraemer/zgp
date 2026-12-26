@@ -32,30 +32,29 @@ pub fn ScalarTypeOf(comptime V: type) type {
     return vec_info.array.child;
 }
 
-pub fn vec2dToVec2f(v: Vec2d) Vec2f {
-    return .{ @floatCast(v[0]), @floatCast(v[1]) };
+// Formatter for vec types
+pub fn Formatter(comptime V: type) type {
+    _ = dim(V);
+    return struct {
+        v: V,
+
+        pub fn format(self: @This(), w: *std.Io.Writer) std.Io.Writer.Error!void {
+            try w.writeByte('(');
+            for (self.v, 0..) |val, i| {
+                if (i != 0) try w.writeAll(", ");
+                try w.print("{d}", .{val});
+            }
+            try w.writeByte(')');
+        }
+    };
 }
 
-pub fn vec2fToVec2d(v: Vec2f) Vec2d {
-    return .{ @floatCast(v[0]), @floatCast(v[1]) };
+pub fn fmt(v: anytype) Formatter(@TypeOf(v)) {
+    return .{ .v = v };
 }
 
-pub fn vec3dToVec3f(v: Vec3d) Vec3f {
-    return .{ @floatCast(v[0]), @floatCast(v[1]), @floatCast(v[2]) };
-}
-pub fn vec3fToVec3d(v: Vec3f) Vec3d {
-    return .{ @floatCast(v[0]), @floatCast(v[1]), @floatCast(v[2]) };
-}
-
-pub fn printVec(v: anytype) void {
-    std.debug.print("-----------------\n", .{});
-
-    for (v) |val| {
-        std.debug.print("{:.6} ", .{val});
-    }
-    std.debug.print(")\n", .{});
-
-    std.debug.print("-----------------\n", .{});
+pub fn write(v: anytype, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    return fmt(v).format(w);
 }
 
 // // Return the SIMD representation type corresponding to the given Vec type
@@ -66,7 +65,7 @@ pub fn printVec(v: anytype) void {
 // Return a vec with each component set to the corresponding component of the given vec, casted to the given Scalar type
 // example usage:
 // const vf: Vec3f = ...
-// const vd: Vec3d = vec.cast(f64, v);
+// const vd: Vec3d = vec.cast(f64, vf);
 pub fn cast(comptime SDest: type, v: anytype) Vec(dim(@TypeOf(v)), SDest) {
     const V = @TypeOf(v);
     const SSrc = ScalarTypeOf(V);

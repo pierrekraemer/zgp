@@ -104,7 +104,7 @@ module: Module = .{
         .rightPanel = rightPanel,
     },
 },
-surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, SamplingData) = .empty,
+surface_meshes_data: std.AutoHashMapUnmanaged(*SurfaceMesh, *SamplingData) = .empty,
 
 /// Modules are default-constructed in AppContext init function, and then initialized in AppContext wireUp function.
 pub fn init(sms: *SurfaceMeshSampling, app_ctx: *AppContext) !void {
@@ -114,6 +114,10 @@ pub fn init(sms: *SurfaceMeshSampling, app_ctx: *AppContext) !void {
 }
 
 pub fn deinit(sms: *SurfaceMeshSampling) void {
+    var it = sms.surface_meshes_data.valueIterator();
+    while (it.next()) |sd_ptr| {
+        sms.app_ctx.allocator.destroy(sd_ptr.*);
+    }
     sms.surface_meshes_data.deinit(sms.app_ctx.allocator);
     sms.app_ctx.point_cloud_store.removeListener(&sms.module);
     sms.app_ctx.surface_mesh_store.removeListener(&sms.module);
@@ -123,11 +127,17 @@ pub fn deinit(sms: *SurfaceMeshSampling) void {
 /// Create and store a SamplingData for the created SurfaceMesh.
 pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
     const sms: *SurfaceMeshSampling = @alignCast(@fieldParentPtr("module", m));
-    sms.surface_meshes_data.put(sms.app_ctx.allocator, surface_mesh, .{
+    const sd = sms.app_ctx.allocator.create(SamplingData) catch |err| {
+        zgp_log.err("Failed to allocate SamplingData for new SurfaceMesh: {}", .{err});
+        return;
+    };
+    sd.* = .{
         .app_ctx = sms.app_ctx,
         .surface_mesh = surface_mesh,
-    }) catch |err| {
-        std.debug.print("Failed to store SamplingData for new SurfaceMesh: {}\n", .{err});
+    };
+    sms.surface_meshes_data.put(sms.app_ctx.allocator, surface_mesh, sd) catch |err| {
+        sms.app_ctx.allocator.destroy(sd);
+        zgp_log.err("Failed to store SamplingData for new SurfaceMesh: {}", .{err});
         return;
     };
 }
@@ -137,13 +147,14 @@ pub fn surfaceMeshCreated(m: *Module, surface_mesh: *SurfaceMesh) void {
 /// and remove the associated SurfacePoint data from the PointCloud (if it exists).
 pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
     const sms: *SurfaceMeshSampling = @alignCast(@fieldParentPtr("module", m));
-    const sd = sms.surface_meshes_data.getPtr(surface_mesh).?;
+    const kv = sms.surface_meshes_data.fetchRemove(surface_mesh) orelse return;
+    const sd = kv.value;
     if (sd.initialized) {
         // the SurfacePoint data of the samples PointCloud is no longer valid after the SurfaceMesh is destroyed
         // (but there is no reason to destroy the PointCloud itself)
         sd.samples.removeData(sd.sample_surface_point);
     }
-    _ = sms.surface_meshes_data.remove(surface_mesh);
+    sms.app_ctx.allocator.destroy(sd);
 }
 
 /// Part of the Module interface.
@@ -151,7 +162,8 @@ pub fn surfaceMeshDestroyed(m: *Module, surface_mesh: *SurfaceMesh) void {
 pub fn pointCloudDestroyed(m: *Module, point_cloud: *PointCloud) void {
     const sms: *SurfaceMeshSampling = @alignCast(@fieldParentPtr("module", m));
     var it = sms.surface_meshes_data.valueIterator();
-    while (it.next()) |sd| {
+    while (it.next()) |sd_ptr| {
+        const sd = sd_ptr.*;
         if (sd.samples == point_cloud) {
             sd.deinit();
             break;
@@ -167,7 +179,7 @@ fn uniformSampling(
     nb_points: usize,
     pointcloud_name: []const u8,
 ) !void {
-    const sd = sms.surface_meshes_data.getPtr(sm).?;
+    const sd = sms.surface_meshes_data.get(sm).?;
     try sd.init(pointcloud_name);
 
     const t = std.Io.Timestamp.now(sms.app_ctx.io, .real);
@@ -200,7 +212,7 @@ fn poissonDiskSampling(
     avoidance_bias: ?sampling.AvoidanceBiasConfig,
     pointcloud_name: []const u8,
 ) !void {
-    const sd = sms.surface_meshes_data.getPtr(sm).?;
+    const sd = sms.surface_meshes_data.get(sm).?;
     try sd.init(pointcloud_name);
 
     const t = std.Io.Timestamp.now(sms.app_ctx.io, .real);
@@ -273,7 +285,7 @@ pub fn rightPanel(m: *Module) void {
     defer c.ImGui_PopItemWidth();
 
     const info = sm_store.surfaceMeshInfo(sm);
-    const sd = sms.surface_meshes_data.getPtr(sm).?;
+    const sd = sms.surface_meshes_data.get(sm).?;
 
     if (!sd.initialized) {
         c.ImGui_Text("Samples PointCloud name:");

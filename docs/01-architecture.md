@@ -88,16 +88,16 @@ Because SDL callbacks cross a `callconv(.c)` boundary, `main.zig` uses an atomic
 | Window & 3D view | `window: Window`, `view: View` |
 | Model stores | `point_cloud_store`, `surface_mesh_store`, `incidence_graph_store` |
 | Selection state | `selected_model: ModelSelection` (`.none`, `.surface_mesh`, `.point_cloud`, `.incidence_graph`) |
-| Concrete modules | 19 module structs stored inline as value fields (default-initialized via `.{}`) |
+| Concrete modules | 20 module structs stored inline as value fields (default-initialized via `.{}`) |
 | Polymorphic list | `modules: std.ArrayList(*Module)` pointing to `&<concrete_module>.module` |
 
 ### Why Two-Phase Initialization (`init` then `wireUp`)?
 
 Modules store a back-pointer `app_ctx: *AppContext` and register `&self.module` with stores during initialization. Because `AppContext.init()` returns `AppContext` **by value**, pointers to fields inside it are only stable once the caller stores it in its final location (`var app_ctx` in `main.zig`).
 
-- **Phase 1 — `AppContext.init(io, allocator)`**: Seeds the PRNG, initializes `Shader.initRegistry(allocator)`, creates `Window`, `View`, and the three stores, and default-initializes all 19 module structs.
+- **Phase 1 — `AppContext.init(io, allocator)`**: Seeds the PRNG, initializes `Shader.initRegistry(allocator)`, creates `Window`, `View`, and the three stores, and default-initializes all 20 module structs.
 - **Phase 2 — `AppContext.wireUp()`**:
-  1. Calls `module.init(app_ctx)` on all 19 modules (which subscribe to store listeners).
+  1. Calls `module.init(app_ctx)` on all 20 modules (which subscribe to store listeners).
   2. Appends `&<module>.module` to `app_ctx.modules` (defining UI, rendering, and SDL event priority order).
   3. Connects each store's `selected_model` pointer to `&app_ctx.selected_model`.
   4. Resizes `view` to match `window` pixel dimensions and initializes Dear ImGui (`imgui.init(...)`).
@@ -107,7 +107,7 @@ Modules store a back-pointer `app_ctx: *AppContext` and register `&self.module` 
 ### Teardown Order (`AppContext.deinit`)
 
 Destruction runs in reverse dependency order:
-1. `deinit()` all 19 modules (unsubscribing listeners and freeing per-model parameters/contexts).
+1. `deinit()` all 20 modules (unsubscribing listeners and freeing per-model parameters/contexts).
 2. Free `modules` list.
 3. `deinit()` all three stores (destroying owned models, `*Info` BVH/KDTree/IBOs, and VBOs).
 4. `Shader.deinitRegistry()` (deleting all compiled OpenGL shader programs while the GL context is still alive).

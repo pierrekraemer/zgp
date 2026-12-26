@@ -44,8 +44,10 @@ Rather than re-rendering 3D geometry on every ImGui frame, `View` renders the 3D
 | `IBO` | [`IBO.zig`](../src/rendering/IBO.zig) | Dual buffer: `index` (`ELEMENT_ARRAY_BUFFER` vertex indices) + **`cell_index_buffer_index`** (per-primitive logical cell IDs) + `primitive` (`.points`, `.lines`, `.triangles`). Polygonal faces are fan-triangulated so every triangle of a polygon carries the same face index in `cell_index_buffer_index`. |
 | `FBO` | [`FBO.zig`](../src/rendering/FBO.zig) | Offscreen framebuffer attaching `Texture2D` color/depth targets. |
 | `Texture2D` | [`Texture2D.zig`](../src/rendering/Texture2D.zig) | 2D texture wrapper (`init`, `resize`, `deinit`). |
-| `TextureBuffer` | [`TextureBuffer.zig`](../src/rendering/TextureBuffer.zig) | Buffer texture wrapper used with `gl.TexBuffer` so OpenGL 4.1 shaders can index per-face buffers via `texelFetch` + `gl_PrimitiveID` (replacing SSBOs, which require GL 4.3). |
+| `TextureBuffer` | [`TextureBuffer.zig`](../src/rendering/TextureBuffer.zig) | Buffer texture wrapper used with `gl.TexBuffer` so OpenGL 4.1 shaders can index `VBO`/`IBO` buffers via `texelFetch` (replacing SSBOs, which require GL 4.3). Does not own GPU buffer memory. |
 | `Shader` | [`Shader.zig`](../src/rendering/Shader.zig) | Compiles/links GLSL programs and maintains a **global shader registry** (`initRegistry`, `register`, `deinitRegistry`). Automatically prepends `#version 410 core\n` (or `#version 300 es\n` for GLES), so `.glsl` files omit `#version`. |
+
+> **Layering rule:** Low-level primitives in `src/rendering/` (e.g., `VBO`, `TextureBuffer`) must stay model-agnostic — do not import `models/` types or domain logic into them (only `IBO` exposes topology upload helpers).
 
 ---
 

@@ -1050,7 +1050,7 @@ pub fn initCells(sm: *SurfaceMesh, comptime cell_type: CellType) !void {
 /// For vertices, edges and faces, the number of cells is simply the number of elements (active indices)
 /// in the corresponding DataContainer.
 /// For halfedges and corners, the number of cells is the number of non-boundary darts.
-pub fn nbCells(sm: *SurfaceMesh, comptime cell_type: CellType) u32 {
+pub fn nbCells(sm: *const SurfaceMesh, comptime cell_type: CellType) u32 {
     return switch (cell_type) {
         .vertex, .edge, .face => sm.dataContainerPtr(cell_type).nbElements(),
         .halfedge, .corner => sm.dart_data.nbElements() - sm.nb_boundary_darts,

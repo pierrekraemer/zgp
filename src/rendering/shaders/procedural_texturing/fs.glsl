@@ -60,6 +60,7 @@ uniform samplerBuffer u_rotation_tile;
 uniform samplerBuffer u_dir_ref_tile;
 uniform samplerBuffer u_normal_samples;
 uniform samplerBuffer u_samples_texture_position;
+uniform usamplerBuffer u_face_index_buffer;
 
 ////////////////////////////////////// PBR Rendering //////////////////////////////////////
 
@@ -271,11 +272,11 @@ struct TriangleUVs
   float distance_to_boundary[9];
 };
 
-TriangleUVs loadTriangleUVs(int id_triangle)
+TriangleUVs loadTriangleUVs(int id_face)
 {
   TriangleUVs t;
 
-  int base = id_triangle * 30;
+  int base = id_face * 30;
 
   t.samples[0] = texelFetch(u_triangle_uvs, base + 0).r;
   t.samples[1] = texelFetch(u_triangle_uvs, base + 1).r;
@@ -305,10 +306,10 @@ TriangleUVs loadTriangleUVs(int id_triangle)
 }
 
 // Continuous UVs computed from the local face distortions.
-vec2 loadCorrectedUV(int id_triangle, int p, vec3 bary)
+vec2 loadCorrectedUV(int id_face, int p, vec3 bary)
 {
   // Each face stores 3 patches x 3 corners; interpolate the selected patch's corner UVs at this fragment.
-  int base = id_triangle * 9 + p * 3;
+  int base = id_face * 9 + p * 3;
   vec2 uv0 = texelFetch(u_corrected_uvs, base + 0).xy;
   vec2 uv1 = texelFetch(u_corrected_uvs, base + 1).xy;
   vec2 uv2 = texelFetch(u_corrected_uvs, base + 2).xy;
@@ -327,8 +328,9 @@ void main() {
   vec3 L = normalize(-v_frag_position);
   float lambert_term = max(dot(N, L), 0.0);
 
-  int id_triangle = gl_PrimitiveID;
-  ivec3 id_vertices = ivec3(texelFetch(u_info_triangles, id_triangle * 3).x, texelFetch(u_info_triangles, id_triangle * 3 + 1).x, texelFetch(u_info_triangles, id_triangle * 3 + 2).x);
+  int id_primitive = gl_PrimitiveID;
+  int id_face = int(texelFetch(u_face_index_buffer, id_primitive).r);
+  ivec3 id_vertices = ivec3(texelFetch(u_info_triangles, id_primitive * 3).x, texelFetch(u_info_triangles, id_primitive * 3 + 1).x, texelFetch(u_info_triangles, id_primitive * 3 + 2).x);
 
   vec3 p1 = vec3(texelFetch(u_info_vertices, id_vertices.x * 3).x, texelFetch(u_info_vertices, id_vertices.x * 3 + 1).x, texelFetch(u_info_vertices, id_vertices.x * 3 + 2).x);
   vec3 p2 = vec3(texelFetch(u_info_vertices, id_vertices.y * 3).x, texelFetch(u_info_vertices, id_vertices.y * 3 + 1).x, texelFetch(u_info_vertices, id_vertices.y * 3 + 2).x);
@@ -345,14 +347,14 @@ void main() {
   vec2 r[3];
 
   // We don't need uv buffer if we correct texture distorsions
-  TriangleUVs triangleUVs = loadTriangleUVs(id_triangle);
+  TriangleUVs triangleUVs = loadTriangleUVs(id_face);
 
   vec2 uv_sample[3];
   if (u_compensate_distorsions)
   {
     for (int i = 0; i < 3; i++)
     {
-      uv_sample[i] = loadCorrectedUV(id_triangle, i, bary);
+      uv_sample[i] = loadCorrectedUV(id_face, i, bary);
     }
   }
   else
